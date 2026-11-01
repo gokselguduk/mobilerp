@@ -172,7 +172,7 @@ function erpInitSupabaseClient() {
  * ekleyebilir (bkz. mobilFotoYazmasiMi) — sipariş bilgisi yine değiştirilemez.
  */
 const MOBIL_SAYIM_TABLOLARI = ['iplik_stok', 'kumas_stok', 'siparis_akis'];
-const MOBIL_OKUMA_RPC = /^(erp_login|erp_session_me|erp_logout|erp_session_[a-z_]*|erp_admin_users_list)$/;
+const MOBIL_OKUMA_RPC = /^(erp_login|erp_session_me|erp_logout|erp_session_[a-z_]*|erp_admin_users_list|erp_islem_izi_oku)$/;
 const MOBIL_SAYIM_RPC = /^erp_sayim_yaz$/;
 const MOBIL_IZLEME_RPC = /^erp_yapi_(cihaz_bildir|fark_yaz)$/;
 let _mobilSaltOkunurUyariAt = 0;
@@ -754,6 +754,9 @@ function mobilSaltOkunurKapisiKur(client) {
         /* M7c (30.10.2026): anahtar 'recete' YENI'de ürün ağacı kabı tek kapıdan — bugünkü kural (yalnız yönetici, Ürün Ağacı ekranı), yalnız 'yaz' */
         || (String(ad || '') === 'erp_recete_yaz' && typeof appMode !== 'undefined' && appMode === 'URUN_AGACI' && typeof erpIsAdmin === 'function'
             && erpIsAdmin() && rest[0] && rest[0].p_istek && rest[0].p_istek.tur === 'yaz')
+        /* M9b (31.10.2026): kart düzenleme kilidi yalnız SORULUR ('bak', yalnız okur); fotoğraf kapısı yalnız fotoğraf eklerken, FOTO ekranı */
+        || (String(ad || '') === 'erp_kart_kilit' && rest[0] && rest[0].p_istek && rest[0].p_istek.islem === 'bak')
+        || (String(ad || '') === 'erp_kart_yaz' && window.__erpKartFotoYazma === true && rest[0] && rest[0].p_istek && rest[0].p_istek.ekran === 'FOTO')
         ? asilRpc(ad, ...rest)
         : mobilSaltOkunurEngelSonucu('rpc ' + ad));
     if (client.storage && client.storage.from) {

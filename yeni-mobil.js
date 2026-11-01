@@ -2615,7 +2615,7 @@
        • ürün ağacı — yönetici + Ürün ağacı / Teknik föy ekranı: KD_URUN_AGACI kabı, siparişin üretim yeri, değişiklik izi (kaynak URUN_AGACI)
        • okuma ve oturum RPC'leri (fiyatlar da: sunucu yalnız yetkiliye verir), yapı geçişi izleme bildirimleri
        Silme, sipariş / kart bilgisi, depo, üretim girişi hiçbir yoldan geçmez. */
-    const YK_OKUMA_RPC = /^(erp_login|erp_logout|erp_session_[a-z_]+|erp_admin_users_list|erp_oturum_gunluk_oku|erp_fiyat_(durum|oku|gecmis|yetkililer)|erp_fason_fiyat_(durum|oku|gecmis|yetkililer)|erp_fason_hesap_oku)$/;
+    const YK_OKUMA_RPC = /^(erp_login|erp_logout|erp_session_[a-z_]+|erp_admin_users_list|erp_oturum_gunluk_oku|erp_islem_izi_oku|erp_fiyat_(durum|oku|gecmis|yetkililer)|erp_fason_fiyat_(durum|oku|gecmis|yetkililer)|erp_fason_hesap_oku)$/;
     const YK_IZLEME_RPC = /^erp_yapi_(cihaz_bildir|fark_yaz)$/;
     const YK_SAYIM_KAYNAK = { iplik_stok: ['DEPO_HAREKET_IPLIK'], kumas_stok: ['DEPO_HAREKET_MAMUL_DEPO', 'DEPO_HAREKET_KUMAS'] };
     const YK_FOTO_ALAN = ['siparis_fotograflar', 'islem_gecmisi', 'updated_by', 'updated_at'];
@@ -2672,6 +2672,10 @@
             || (String(ad) === 'erp_iplik_yaz' && D.ekran === 'STOK_SAYIM' && rest[0] && rest[0].p_istek && rest[0].p_istek.ekran === 'STOK_SAYIM')
             /* M7c (30.10.2026): anahtar 'recete' YENI'de ürün ağacı kabı tek kapıdan — bugünkü kural (yalnız yönetici, Ürün Ağacı ekranı), yalnız 'yaz' (sıfırlama yok) */
             || (String(ad) === 'erp_recete_yaz' && ykUaAcik() && rest[0] && rest[0].p_istek && rest[0].p_istek.tur === 'yaz')
+            /* M9b (31.10.2026): kart düzenleme kilidi yalnız SORULUR ('bak' — fotoğraftan önce, yalnız okur); fotoğraf kapısı yalnız fotoğraf
+               eklerken (kartFotografKaydet bayrağı) ve yalnız FOTO ekranı */
+            || (String(ad) === 'erp_kart_kilit' && rest[0] && rest[0].p_istek && rest[0].p_istek.islem === 'bak')
+            || (String(ad) === 'erp_kart_yaz' && window.__erpKartFotoYazma === true && rest[0] && rest[0].p_istek && rest[0].p_istek.ekran === 'FOTO')
             ? asilRpc(ad, ...rest) : ykEngel('rpc ' + ad));
         if (client.storage && client.storage.from) {
             const asilDepo = client.storage.from.bind(client.storage);

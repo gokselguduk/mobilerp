@@ -205,7 +205,7 @@ function mamulTopluSiparisOzetHesapla(row) {
         || uRaw[ki] || uRaw[String(ki)] || {};
     let dokunan = 0;
     if (typeof dokumaUrunIkinciOzet === 'function') {
-        const dokOzet = dokumaUrunIkinciOzet(u, kalem);
+        const dokOzet = dokumaUrunIkinciOzet(u, kalem, sid, ki);   /* M2 YENI: kalem_durum */
         dokunan = Math.round(parseFloat(
             dokOzet.adet != null ? dokOzet.adet
                 : (dokOzet.ikinci != null ? dokOzet.ikinci : u.toplam_adet)
