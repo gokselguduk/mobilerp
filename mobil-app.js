@@ -748,6 +748,8 @@ function mobilSaltOkunurKapisiKur(client) {
     const asilRpc = client.rpc.bind(client);
     client.rpc = (ad, ...rest) => (MOBIL_OKUMA_RPC.test(String(ad || '')) || MOBIL_IZLEME_RPC.test(String(ad || ''))
         || (MOBIL_SAYIM_RPC.test(String(ad || '')) && typeof appMode !== 'undefined' && appMode === 'STOK_SAYIM')
+        /* Bildirim (46-bildirim.js, 02.11.2026): kişi KENDİ mesajını okur / gördüğünü bildirir / onaylar — başka veri yazmaz */
+        || /^erp_bildirim_(bekleyen|goruldu|onayla)$/.test(String(ad || ''))
         /* M8c (28.10.2026): anahtar 'iplik' YENI'de iplik sayım hareketleri tek iplik kapısından — yalnız sayım ekranında, yalnız sayım işi */
         || (String(ad || '') === 'erp_iplik_yaz' && typeof appMode !== 'undefined' && appMode === 'STOK_SAYIM'
             && rest[0] && rest[0].p_istek && rest[0].p_istek.ekran === 'STOK_SAYIM')
@@ -2777,8 +2779,8 @@ async function erpRefreshCurrentScreen(opts = {}) {
             else if (typeof openKonfeksiyonPlanlama === 'function') openKonfeksiyonPlanlama();
             return true;
         }
-        /* Fason / Terbiye / Numune: ana programdaki gibi açık form varken çizilmez, veri yeniden okunur */
-        if (mode === 'FASON_TAKIP' || mode === 'DOKUMA_FASON_TAKIP' || mode === 'BOYAHANE_URETIM') {
+        /* Fason / Numune: ana programdaki gibi açık form varken çizilmez, veri yeniden okunur */
+        if (mode === 'FASON_TAKIP' || mode === 'DOKUMA_FASON_TAKIP') {
             if ((typeof _fasonForm !== 'undefined' && _fasonForm) || (!force && erpIsUserEditingUi())) {
                 erpScheduleDeferredUiRefresh();
                 return;
@@ -5251,7 +5253,6 @@ async function openMamulKartGiris() {
     await setAppMode('MAMUL_KART_GIRIS');
 }
 window.openMamulKartGiris = openMamulKartGiris;
-window.openTerbiye = openTerbiye;
 window.openKonfeksiyonKesim = openKonfeksiyonKesim;
 window.openKonfeksiyonYikama = openKonfeksiyonYikama;
 window.openKonfeksiyonKalite = openKonfeksiyonKalite;
@@ -5584,7 +5585,6 @@ async function setAppMode(mode, keepEditingId = false) {
         'DOKUMA_TAKIP': 'Dokuma Takip',
         'DOKUMA_DEPO': 'Dokuma Depo',
         'KONFEKSIYON_KESIM': 'Kesim',
-        'BOYAHANE_URETIM': 'Terbiye',
     };
 
     if (currentTitle) {
@@ -5592,9 +5592,7 @@ async function setAppMode(mode, keepEditingId = false) {
         currentTitle.style.transition = 'opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1), transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
         currentTitle.style.transform = 'translateY(4px)';
         setTimeout(() => {
-            const dinamikBaslik = mode === 'BOYAHANE_URETIM'
-                ? 'Terbiye'
-                : (mode === 'DOKUMA_TAKIP' && dtDosyaAktif === 'URETIM_GIRIS')
+            const dinamikBaslik = (mode === 'DOKUMA_TAKIP' && dtDosyaAktif === 'URETIM_GIRIS')
                         ? 'Dokuma · Üretim Girişi'
                     : (basliklar[mode] || mode.replace(/_/g, ' '));
             currentTitle.innerText = dinamikBaslik;
@@ -5604,7 +5602,7 @@ async function setAppMode(mode, keepEditingId = false) {
     }
 
     if (toggleArea) {
-        const staticModes = ['IPLIK_KART_GIRIS', 'KUMAS_KART_GIRIS', 'MAMUL_KART_GIRIS', 'SIPARIS_GIRIS', 'KART_LISTE', 'SIPARIS_LISTE', 'SIPARIS_KAPANAN', 'PLANLAMA', 'KONFEKSIYON', 'KONFEKSIYON_KESIM', 'FASON_TAKIP', 'DOKUMA_FASON_TAKIP', 'DOKUMA_SIPARIS_GIRIS', 'KONFEKSIYON_YIKAMA', 'KONFEKSIYON_PLANLAMA', 'TEKNIK_FOY', 'URUN_AGACI', 'RAPORLAR', 'DOKUMA_TAKIP', 'DOKUMA_DEPO', 'BOYAHANE_URETIM', 'DASHBOARD', 'STOK_SAYIM', 'MUHASEBE_FIS', 'NUMUNE'];
+        const staticModes = ['IPLIK_KART_GIRIS', 'KUMAS_KART_GIRIS', 'MAMUL_KART_GIRIS', 'SIPARIS_GIRIS', 'KART_LISTE', 'SIPARIS_LISTE', 'SIPARIS_KAPANAN', 'PLANLAMA', 'KONFEKSIYON', 'KONFEKSIYON_KESIM', 'FASON_TAKIP', 'DOKUMA_FASON_TAKIP', 'DOKUMA_SIPARIS_GIRIS', 'KONFEKSIYON_YIKAMA', 'KONFEKSIYON_PLANLAMA', 'TEKNIK_FOY', 'URUN_AGACI', 'RAPORLAR', 'DOKUMA_TAKIP', 'DOKUMA_DEPO', 'DASHBOARD', 'STOK_SAYIM', 'MUHASEBE_FIS', 'NUMUNE'];
         const depoListeModes = ['IPLIK', 'HAM_KUMAS', 'MAMUL_KUMAS', 'KUMAS', 'MAMUL_DEPO'];
         if (staticModes.includes(mode) || depoListeModes.includes(mode) || mode === 'DEPO_HAREKET' || mode === 'DEPO_HAREKET_LISTE') {
             toggleArea.style.display = 'none';
@@ -5620,8 +5618,7 @@ async function setAppMode(mode, keepEditingId = false) {
     const activeNavId = mode === 'PLANLAMA'
         ? 'nav-PLANLAMA'
         : (mode === 'DOKUMA_TAKIP' ? 'nav-DOKUMA_TAKIP'
-            : (mode === 'BOYAHANE_URETIM' ? 'nav-BOYAHANE_URETIM'
-            : (mode === 'KONFEKSIYON_YIKAMA' ? 'nav-KONFEKSIYON_YIKAMA'
+            : ((mode === 'KONFEKSIYON_YIKAMA' ? 'nav-KONFEKSIYON_YIKAMA'
             : (mode === 'KONFEKSIYON' ? (
                 konfeksiyonTab === 'KESİM' ? 'nav-KONFEKSIYON_KESIM'
                 : konfeksiyonTab === 'KALİTE' ? 'nav-KONFEKSIYON_KALITE'

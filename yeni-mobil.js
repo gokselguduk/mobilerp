@@ -16,12 +16,13 @@
         'DOKUMA_TAKIP', 'TEZGAH_PLANLAMA', 'DOKUMA_FASON_TAKIP',
         'KONFEKSIYON_KESIM', 'KONFEKSIYON_YIKAMA', 'KONFEKSIYON_KALITE', 'KONFEKSIYON_PLANLAMA', 'FASON_TAKIP',
         'PLANLAMA', 'SEVKIYAT', 'RAPORLAR', 'YAPILACAKLAR',
-        'BOYAHANE_URETIM', 'NUMUNE', 'KART_LISTE', 'URUN_AGACI', 'TEKNIK_FOY', 'IPLIK_KART_GIRIS', 'KUMAS_KART_GIRIS', 'MAMUL_KART_GIRIS',
+        'NUMUNE', 'KART_LISTE', 'URUN_AGACI', 'TEKNIK_FOY', 'IPLIK_KART_GIRIS', 'KUMAS_KART_GIRIS', 'MAMUL_KART_GIRIS',
         'GUNLUK_ISLEMLER', 'KULLANICI_YONETIMI', 'STOK_SAYIM', 'DIAGNOSTICS']);
     /* Ana programın menüsünde olup mobilde kendi ekranı OLMAYANLAR (26.10.2026, tam denetim): listede görünmez, eski bağlantıyla
        gelinirse masaüstündeki karşılığına açılır. Yeni sipariş = yazma formu (mobil salt okunur → Siparişler); Depo girişi =
-       masaüstünde de İplik stoğuna açılır (06 setAppMode); Konfeksiyon = menüde ekran değil, Kesim / Kalite / Planlama yetkisi. */
-    const MOBILDE_YOK = { SIPARIS_GIRIS: 'SIPARIS_LISTE', DEPO_HAREKET: 'IPLIK', KONFEKSIYON: 'KONFEKSIYON_KESIM' };
+       masaüstünde de İplik stoğuna açılır (06 setAppMode); Konfeksiyon = menüde ekran değil, Kesim / Kalite / Planlama yetkisi;
+       Boyahane (16.11.2026, 1. aşama) = yazma ekranı, mobil salt okunur — telefon ekranı 7. aşamada, o zamana kadar listede görünmez. */
+    const MOBILDE_YOK = { SIPARIS_GIRIS: 'SIPARIS_LISTE', DEPO_HAREKET: 'IPLIK', KONFEKSIYON: 'KONFEKSIYON_KESIM', BOYA_TAKIP: 'DASHBOARD' };
     /* İki yerleşim: geliştirme (mobil-yeni/mobil.html, çekirdek ../assets/) ve yükleme paketi (mobil/YUKLE-BUNU, hepsi
        aynı klasörde: yeni-mobil.html + erp-core.js — scripts/sync-mobil-assets.js yazar) */
     const GELISTIRME = /\/mobil-yeni\//.test(location.pathname);
@@ -99,7 +100,7 @@
         SEVKIYAT: 'sevkiyat', DEPO_HAREKET_LISTE: 'sevkiyat', MUHASEBE_FIS: 'sevkiyat',
         KART_LISTE: 'kart',
         TEZGAH_PLANLAMA: 'dokuma', DOKUMA_TAKIP: 'dokuma', DOKUMA_DEPO: 'dokuma',
-        BOYAHANE_URETIM: 'terbiye', KONFEKSIYON_YIKAMA: 'terbiye',
+        KONFEKSIYON_YIKAMA: 'terbiye',
         KONFEKSIYON_KESIM: 'konfeksiyon', KONFEKSIYON_KALITE: 'konfeksiyon', KONF_ISLEM_RAPOR: 'konfeksiyon',
         DOKUMA_FASON_TAKIP: 'fason', FASON_TAKIP: 'fason',
         NUMUNE: 'numune',
@@ -438,11 +439,15 @@
                 + kutu('Kalite', fmt(a.kalite), '#6927DA', '#F2EEFF', p(a.kalite)) + kutu('Sevk', fmt(a.sevk), '#175CD3', '#E8F1FD', p(a.sevk));
         }
         const alt = [k.kod, k.renk, k.ebat].filter(v => String(v || '').trim()).join(' · ');
+        /* Dokunan kg (11.11.2026, ana programın Durum tablosuyla aynı): girildiyse — metre kalemde ek birim kg, adetli kalemde
+           kumaş planı topunun kg'si (05 dokumaUrunIkinciOzet girilenKg). Kg birimli kalemde dokunan zaten kg. */
+        const dokKg = !a ? 0 : (a.kumas && a.metraj ? (a.metraj.ekKg || 0) : (a.birim !== 'KG' && a.dokuma ? (a.dokuma.girilenKg || 0) : 0));
+        const dokKgSatir = dokKg > 0 ? `<div class="soluk" style="margin-top:6px">Dokunan: <b>${fmt(a.kumas ? a.metraj.dokunan : (a.dokuma.metre || 0))} m · ${dokKg.toLocaleString('tr-TR', { maximumFractionDigits: 1 })} kg</b></div>` : '';
         return `<div class="kalem-kart">
             <div class="kalem-ust"><span class="kalem-no">${i + 1}</span>
                 <span class="satir-orta"><span style="font-weight:600">${esc(siparisKalemAdMetni(k) || '—')}</span><span class="alt">${esc(alt || (a && a.kumas ? 'Kumaş' : 'Mamül'))}</span></span>
                 <span style="font-size:13px;font-weight:700;flex:none">${fmt(siparis)} ${esc(birim)}</span></div>
-            <div class="asama-izgara">${kutular}</div></div>`;
+            <div class="asama-izgara">${kutular}</div>${dokKgSatir}</div>`;
     }
 
     function uyariCiz() {
@@ -523,8 +528,8 @@
         plSekme: 'OZET', plDetay: '', svTur: 'MAMUL', svGun: '7', ydDurum: 'ACIK', rpSekme: 'YR_OZET',
         /* fişler ve sevkiyat gün süzgeci (GUN_CIP) */
         gun: 'HEPSI',
-        /* terbiye tür / görünüm / durum / boyahane, numune tür / durum, kart grubu */
-        tbTur: 'BOBIN', tbGor: 'IS', tbDurum: 'ACIK', tbFirma: 'HEPSI', nmTur: 'KUMAS', nmDurum: 'ACIK', kSekme: 'IPLIK',
+        /* numune tür / durum, kart grubu */
+        nmTur: 'KUMAS', nmDurum: 'ACIK', kSekme: 'IPLIK',
         /* günlük işlemler gün / kişi / tür, sayım tipi / ekran, fason defter türü, konfeksiyon fason görünümü */
         giGun: '', giKisi: '', giTur: '', syTip: 'MAMUL', syEkran: 'SAYIM', dfTur: 'HEPSI', kfsGor: 'SIPARIS' });
     D.st = stBos();
@@ -541,7 +546,7 @@
     const kumasHam = () => stHam('kumas', () => kumasStokListeGruplariOlustur(kumasStokListeHareketleri()));
     const mamulHam = () => stHam('mamul', () => mamulStokHamGruplariOlustur(mamulStokListeHareketleri()));
     const iplikHam = () => stHam('iplik', () => iplikStokListeGruplariOlustur((dataCache && dataCache.iplik_stok) || []));
-    const stAra = () => D.st.ara.toLowerCase().trim();
+    const stAra = () => erpAramaKatla(D.st.ara).trim();
     function stokPaket(kod, filtre) {
         const f = filtre || D.st.filtre;
         if (kod === 'KUMAS') return kumasStokListeFiltreliGruplar(kumasHam(), stAra(), f, STOK_FILTRE_BOS);
@@ -722,7 +727,7 @@
                 <span class="hap" style="background:${sevk ? '#E8F1FD' : '#E7F6EC'};color:${sevk ? '#175CD3' : '#067647'}">${sevk ? 'Sevk edildi' : 'Depoda'}</span></span></div>`;
         }).join('');
         const sevkler = dokumaDepoSevkEdilenSatirlari();
-        const hedefAd = { MUSTERI: 'Müşteri', BOYAHANE: 'Terbiye', GENEL_DEPO: 'Genel Depo', KONFEKSIYON: 'Konfeksiyon' };
+        const hedefAd = { MUSTERI: 'Müşteri', BOYAHANE: 'Boyahane', GENEL_DEPO: 'Genel Depo', KONFEKSIYON: 'Konfeksiyon' };
         const sevkHtml = sevkler.slice(0, 40).map(r => {
             const hedef = String(depoSevkYerOku(r.notlar) || '').toUpperCase();
             return `<div class="satir"><span class="satir-orta"><span class="ust tek-satir">${esc(r.siparis_sno || r.lot_no || '—')} · ${esc(r.kumas_cinsi || r.stok_kodu || '—')}</span>
@@ -1076,7 +1081,7 @@
         const { firmalar, genel } = fasonCbListeModeli(tur);
         const q = stAra();
         const kg = (x) => (x == null ? '—' : `${fasonFmtM(Math.round(x * 10) / 10)} kg`);
-        const l = firmalar.filter(({ f, h }) => !q || [f.ad, ...h.satirlar.map(x => x.kod + ' ' + (x.ad || ''))].join(' ').toLocaleLowerCase('tr-TR').indexOf(q) >= 0);
+        const l = firmalar.filter(({ f, h }) => !q || erpAramaKatla([f.ad, ...h.satirlar.map(x => x.kod + ' ' + (x.ad || ''))].join(' ')).indexOf(q) >= 0);
         const ozet = ozetSatir([['Giden (net)', kg(genel.gon)], [tur === 'C' ? 'Levente sarılan' : 'Bükülü gelen', kg(genel.kul)], ['Firmada kalmalı', kg(genel.kal), '#B54708']]);
         const kartlar = l.map(({ f, h }) => {
             const t = h.toplam;
@@ -1148,7 +1153,7 @@
     }
     const urunSatiri = (baslik, alt, sagUst, sagAlt) => `<div class="satir"><span class="satir-orta"><span class="ust tek-satir">${esc(baslik)}</span><span class="alt tek-satir">${esc(alt)}</span></span>
         <span style="display:flex;flex-direction:column;align-items:flex-end;flex:none;gap:2px"><span style="font-weight:700;font-size:13px">${esc(sagUst)}</span><span class="soluk">${esc(sagAlt)}</span></span></div>`;
-    const kfAra = (dizi, alanlar) => { const q = stAra(); return !q ? dizi : dizi.filter(r => alanlar(r).join(' ').toLocaleLowerCase('tr-TR').indexOf(q) >= 0); };
+    const kfAra = (dizi, alanlar) => { const q = stAra(); return !q ? dizi : dizi.filter(r => erpAramaKatla(alanlar(r).join(' ')).indexOf(q) >= 0); };
 
     /* ── Kesim ── */
     function kesimGovde() {
@@ -1454,9 +1459,9 @@
             return dkBekliyor('Sevkiyat fişleri okunuyor…');
         }
         const hepsi = svSatirlari(s.svTur);
-        const q = s.ara.trim().toLocaleLowerCase('tr-TR');
-        const l = !q ? hepsi : hepsi.filter(({ f, k }) => [k.urun_adi, k.stok_kodu, k.renk, k.ebat, k.siparis_no, f.musteri, muhasebeFisGorunenNo(f)]
-            .join(' ').toLocaleLowerCase('tr-TR').includes(q));
+        const q = erpAramaKatla(s.ara.trim());
+        const l = !q ? hepsi : hepsi.filter(({ f, k }) => erpAramaKatla([k.urun_adi, k.stok_kodu, k.renk, k.ebat, k.siparis_no, f.musteri, muhasebeFisGorunenNo(f)]
+            .join(' ')).includes(q));
         const fisSay = new Set(l.map(x => x.f.id)).size;
         const grup = s.svTur === 'DOKUMA' ? 'KUMAS' : s.svTur;
         const toplam = l.length ? muhasebeFisKalemToplamYazi(l.map(x => x.k), grup) : '—';
@@ -1606,17 +1611,14 @@
             ${p.modeller.map(rpModelHtml).join('')}${p.not ? `<div class="soluk" style="padding:10px 20px;font-size:12px">${esc(p.not)}</div>` : ''}`;
     }
 
-    /* ════ TERBİYE · NUMUNE · STOK KARTLARI · ÜRÜN AĞACI / TEKNİK FÖY (22.10.2026) — sayılar ana programın fonksiyonlarından:
-       Terbiye   fasonAkisYukle → terbiyeListeModeli / terbiyeIlerleme / terbiyeIsBilgiParcalari (24), terbiyeOzet alanları (23),
-                 terbiyeBoyahaneStokModeli / terbiyeMusteriRenkleriSuz / terbiyeDefterModeli / terbiyeGonderilenIplikler (42)
+    /* ════ NUMUNE · STOK KARTLARI · ÜRÜN AĞACI / TEKNİK FÖY (22.10.2026) — sayılar ana programın fonksiyonlarından:
        Numune    numuneYukle → numuneListeSatirlari / numuneDurumSayilari / numuneGeciktiMi / numuneBilgiSatirlari (15)
        Kartlar   stokKartListeSayilari / stokKartTumuSatirlari / stokKartKumasGruplari + kumas|mamul|iplikKartListeSatirModeli
                  (assets/stok-kart-desktop.js); PDF = ana programın stokKartPdfIndir
        Ürün ağacı uaSiparisDurumlari / uaKalemIslemOzeti / uaAksesuarPlani / uaTahminiKumasMetre (06), kumasPlaniHesapla (29)
-       Yazma yok: boya işi / hareket, numune, kart, ağaç düzenleme ana programda (ürün ağacı yöneticiye mobilde 6. grupta). ════ */
-    const EK5_EKRANLAR = ['BOYAHANE_URETIM', 'NUMUNE', 'KART_LISTE', 'URUN_AGACI', 'TEKNIK_FOY'];
-    Object.assign(D.dk, { tb: false, tbYuk: false, nm: false, nmYuk: false, nmTam: {}, ua: null, uaOku: false, uaOkuYuk: false });
-    const tbYukle = (zorla) => dkYukle('tb', () => fasonAkisYukle(!!zorla || Date.now() - _fasonAkis.zaman > 20000));
+       Yazma yok: numune, kart, ağaç düzenleme ana programda (ürün ağacı yöneticiye mobilde 6. grupta). ════ */
+    const EK5_EKRANLAR = ['NUMUNE', 'KART_LISTE', 'URUN_AGACI', 'TEKNIK_FOY'];
+    Object.assign(D.dk, { nm: false, nmYuk: false, nmTam: {}, ua: null, uaOku: false, uaOkuYuk: false });
     const nmYukle = (zorla) => dkYukle('nm', () => numuneYukle(!!zorla));
     const uaYukle = () => dkYukle('uaOku', async () => { D.dk.ua = await uaSiparisDurumlari(); });
     const fmtTr = (n, b) => { const x = Number(n) || 0; return x.toLocaleString('tr-TR', { maximumFractionDigits: b == null ? 2 : b }); };
@@ -1625,16 +1627,7 @@
         const s = D.st;
         const satirlar = [];
         let ipucu = 'Ara…';
-        if (D.ekran === 'BOYAHANE_URETIM') {
-            const m = D.dk.tb ? terbiyeListeModeli({ tur: s.tbTur, arama: '', durum: s.tbDurum, firma: s.tbFirma }) : null;
-            satirlar.push(sekmeCip('tbTur', [['BOBIN', '🧵 Bobin boya', m ? m.acikSay.BOBIN : null], ['KUMAS', '🎨 Kumaş boya', m ? m.acikSay.KUMAS : null]])
-                + sekmeCip('tbGor', [['IS', 'Boya işleri'], ['STOK', 'Boyahanede ne var'], ['RENK', 'Müşteri renkleri'], ['CARI', 'Boyahaneler (cari)']]));
-            if (s.tbGor === 'IS') {
-                satirlar.push(sekmeCip('tbDurum', [['ACIK', 'Açık'], ['BITEN', 'Biten'], ['TUMU', 'Tümü']])
-                    + (m ? sekmeCip('tbFirma', [['HEPSI', 'Tüm boyahaneler'], ...m.firmalar.map(f => [f, f])]) : ''));
-            }
-            ipucu = s.tbGor === 'RENK' ? 'Müşteri, renk, renk kodu, iplik, boyahane…' : 'Sipariş, renk, malzeme, firma…';
-        } else if (D.ekran === 'NUMUNE') {
+        if (D.ekran === 'NUMUNE') {
             const say = D.dk.nm ? numuneDurumSayilari(s.nmTur) : {};
             satirlar.push(sekmeCip('nmTur', [['KUMAS', '🧵 Kumaş numune'], ['MAMUL', '🧥 Mamül numune']]));
             satirlar.push(sekmeCip('nmDurum', [['ACIK', 'Açık', say.ACIK], ['HEPSI', 'Hepsi', say.HEPSI], ...NUMUNE_DURUMLAR.map(([d, ad]) => [d, ad, say[d]]), ['SILINEN', 'Silinenler']]));
@@ -1649,90 +1642,9 @@
         return stokEkranBas(modAd(D.ekran), ipucu, satirlar, ek5Govde());
     }
     function ek5Govde() {
-        if (D.ekran === 'BOYAHANE_URETIM') return tbGovde();
         if (D.ekran === 'NUMUNE') return nmGovde();
         if (D.ekran === 'KART_LISTE') return kartGovde();
         return uaGovde();
-    }
-
-    /* ── Terbiye ── */
-    const TB_DURUM = { BEKLIYOR: ['Gönderilmedi', '#B54708', '#FEF4E6'], BOYAHANEDE: ['Boyahanede', '#175CD3', '#E8F1FD'], GELDI: ['Hepsi geldi', '#067647', '#E7F6EC'], TAMAM: ['Bitti', '#067647', '#E7F6EC'] };
-    function tbGovde() {
-        const s = D.st;
-        if (!D.dk.tb) {
-            if (!D.dk.tbYuk) setTimeout(() => tbYukle(false), 0);
-            return dkHata() || dkBekliyor('Boya işleri okunuyor…');
-        }
-        if (s.tbGor === 'CARI') return fasonCariGovde('TERBIYE');
-        if (s.tbGor === 'STOK') {
-            const m = terbiyeBoyahaneStokModeli(s.tbTur);
-            if (!m.acik.length) return dkBekliyor(`Boyahanelerde bekleyen ${m.A.malzemeAd.toLocaleLowerCase('tr-TR')} yok.`);
-            return `${ozetSatir([['Boyahanelerde toplam', esc(terbiyeMiktar(m.genel, m.A)), '#B54708'], ['Açık iş', fmt(m.acik.length)]])}
-                ${m.bloklar.map(b => `<div class="bolum-baslik"><span>🏭 ${esc(b.firma)}</span><span class="soluk" style="font-size:12px;font-weight:400">${b.isler.length} iş · ${esc(terbiyeMiktar(b.toplam, m.A))}</span></div>
-                <div class="liste-kutu">${b.isler.map(({ o, mal, sonGon, gun, yakin }) => urunSatiri(`${o.tanim.renk || '—'}${o.tanim.renk_kodu ? ' · ' + o.tanim.renk_kodu : ''}`,
-                    [mal || o.tanim.malzeme, o.siparis ? `${o.siparis.sno || ''} · ${o.siparis.firma || ''}` : 'Stok için',
-                        sonGon ? `son gönderim ${fasonTarihYaz(sonGon.tarih)}${gun != null ? ' · ' + gun + ' gün' : ''}` : '',
-                        o.termin ? `termin ${fasonTarihYaz(o.termin)}${o.gecikme ? ` · ${o.gecikme} gün geçti` : yakin ? ` · ${o.terminKalan ? o.terminKalan + ' gün' : 'bugün'}` : ''}` : ''].filter(Boolean).join(' · '),
-                    terbiyeMiktar(o.kalan, m.A), `giden ${terbiyeMiktar(o.net, m.A)} · gelen ${terbiyeMiktar(o.gelen[m.A.ana], m.A)}`)).join('')}</div>`).join('')}`;
-        }
-        if (s.tbGor === 'RENK') {
-            const l = terbiyeMusteriRenkleriSuz(s.ara);
-            if (!l.length) return dkBekliyor(s.ara ? 'Aramaya uyan renk yok.' : 'Henüz boya işi yok.');
-            return l.slice(0, s.limit).map(m => `<div class="bolum-baslik"><span>👤 ${esc(m.musteri)}</span><span class="soluk" style="font-size:12px;font-weight:400">${m.renkler.length} renk</span></div>
-                <div class="liste-kutu">${m.renkler.map(r => `<div class="satir" style="flex-direction:column;align-items:stretch;gap:3px">
-                    <span class="ust">${esc(r.renkKodu || '—')} · ${esc([...r.renkler].join(' / ') || '—')}</span>
-                    <span class="alt">${esc([r.malzeme.join(', '), r.boyahaneler.join(', ')].filter(Boolean).join(' · ') || '—')}</span>
-                    <span class="alt">${r.isler.map(o => `${o.A.ikon} ${esc(o.siparis?.sno || 'stok')} · ${esc(fasonTarihYaz(terbiyeIsTarihi(o)))}`).join('  ')}</span>
-                    <span style="display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px"><span><span class="soluk">Boyalı gelen</span> <b>${esc([r.gelenKg ? fasonFmtM(r.gelenKg) + ' kg' : '', r.gelenMt ? fasonFmtM(r.gelenMt) + ' m' : ''].filter(Boolean).join(' · ') || '—')}</b></span>
-                        <span><span class="soluk">Fire</span> <b>${r.fire != null ? '%' + esc(fasonFmtM(r.fire)) : '—'}</b></span>
-                        ${r.kartlar.map(k => `<span><span class="soluk">${esc(k.kod)}</span> <b style="color:${k.kg > 0.001 ? '#067647' : '#98A2B3'}">${esc(fasonFmtM(k.kg))} kg</b></span>`).join('')}</span></div>`).join('')}</div>`).join('')
-                + (l.length > s.limit ? `<div class="kartlar">${dahaDugme(l.length)}</div>` : '');
-        }
-        const m = terbiyeListeModeli({ tur: s.tbTur, arama: s.ara, durum: s.tbDurum, firma: s.tbFirma });
-        const A = m.A;
-        const ozet = ozetSatir([['Boyahanede', esc(terbiyeMiktar(m.boyahanede, A)), '#0B7EA8'], ['Daha gönderilecek', esc(terbiyeMiktar(m.gonderilecek, A)), '#B54708'],
-            ['Açık / geciken', `${fasonFmtI(m.acik.length)} / ${fasonFmtI(m.geciken)}`, m.geciken ? '#B42318' : '']])
-            + (fasonFiyatGorur() ? ozetSatir([['Hakediş', fasonParaMetin(m.hakedis), '#067647']]) : '')
-            + (m.firmaKalan.size ? `<div class="soluk" style="padding:8px 20px 0;font-size:12px">${[...m.firmaKalan].map(([f, v]) => `${esc(f)}: ${esc(terbiyeMiktar(v, A))}`).join(' · ')}</div>` : '');
-        const kartlar = m.liste.slice(0, s.limit).map(o => {
-            const anahtar = 'T|' + o.b.anahtar;
-            const acik = s.acik === anahtar;
-            const [dAd, dRenk, dZemin] = TB_DURUM[o.durum] || ['—', '#475467', '#F2F4F7'];
-            const yakin = o.terminKalan != null && o.terminKalan >= 0 && o.terminKalan <= ERP_UYARI_ESIK.boyahaneTerminGun;
-            const sip = o.siparis ? `${o.siparis.sno || ''} · ${o.siparis.firma || ''}` : (o.tanim.siparis_id ? `#${o.tanim.siparis_id}` : 'Stok için');
-            const kutu = (ad, v, renk) => `<span><span class="soluk" style="display:block;font-size:11px">${ad}</span><b style="color:${renk || '#101828'}">${esc(v)}</b></span>`;
-            return `<div class="sip-kart" style="padding:0;gap:0;border-left:3px solid ${o.gecikme ? '#B42318' : o.kapali ? '#067647' : '#0B7EA8'}"><button style="display:flex;flex-direction:column;gap:8px;padding:12px;width:100%" data-is="st-ac" data-d="${esc(anahtar)}">
-                <span class="sip-ust" style="width:100%"><span class="satir-orta"><span class="sip-no">${o.tur === 'KUMAS' ? esc(terbiyeIslemAd(o.islem)) + ' · ' : ''}${esc(terbiyeRenkGoster(o.tanim) || (o.islem === 'YIKAMA' ? '' : 'Renk yok'))}${o.tanim.renk_kodu ? ' · ' + esc(o.tanim.renk_kodu) : ''}</span>
-                    <span class="alt tek-satir">${esc(o.tanim.malzeme || A.malzemeAd)} · ${esc(sip)}${o.tanim.kalem_ad ? ' · ' + esc(o.tanim.kalem_ad) : ''}</span></span>
-                    <span class="hap" style="background:${dZemin};color:${dRenk}">${esc(dAd)}</span></span>
-                <span class="cubuk-satir" style="width:100%"><span class="cubuk"><i style="width:${terbiyeIlerleme(o)}%;background:#067647"></i></span><span class="yuzde">%${terbiyeIlerleme(o)}</span></span>
-                <span style="display:grid;grid-template-columns:repeat(${o.hedef ? 4 : 3},minmax(0,1fr));gap:4px;width:100%;font-size:12px;text-align:left">
-                    ${o.hedef ? kutu('Boyanacak', terbiyeMiktar(o.hedef, A)) : ''}${kutu('Gönderilen', terbiyeMiktar(o.net, A), '#0B7EA8')}${kutu('Boyalı gelen', terbiyeMiktar(o.gelen[A.ana], A), '#067647')}
-                    ${kutu(o.kapali ? 'Fire' : 'Boyahanede', terbiyeMiktar(o.kapali ? o.fire : o.kalan, A), o.kapali ? '#98A2B3' : (o.kalan > 0.004 ? '#B54708' : '#98A2B3'))}</span>
-                <span class="sip-alt" style="width:100%"><span style="font-weight:600;color:#B54708" class="tek-satir">🏭 ${esc(o.firma || 'boyahane yok')}</span>
-                    <span style="color:${o.gecikme ? '#B42318' : yakin ? '#B54708' : '#667085'};font-weight:${o.gecikme || yakin ? 700 : 400}">${o.termin ? `${o.boyahaneTermin ? 'boyahane' : 'istenen'} ${esc(fasonTarihYaz(o.termin))}${o.gecikme ? ` · ${o.gecikme} gün geçti` : yakin ? ` · ${o.terminKalan ? o.terminKalan + ' gün' : 'bugün'}` : ''}` : ''}</span></span></button>
-                ${acik ? `<div style="padding:0 14px 12px;border-top:1px solid var(--cizgi)">${tbDetay(o)}</div>` : ''}</div>`;
-        }).join('');
-        return `${ozet}<div class="kartlar">${kartlar || `<div class="sip-kart"><div class="bos">${m.hepsi.length ? 'Süzgece uyan iş yok.' : `Henüz ${esc(A.ad.toLocaleLowerCase('tr-TR'))} işi yok.`}</div></div>`}${dahaDugme(m.liste.length)}</div>`;
-    }
-    function tbDetay(o) {
-        const A = o.A;
-        const bilgi = terbiyeIsBilgiParcalari(o);
-        const gecmis = terbiyeTerminGecmisi(o.b.anahtar).filter(g => g.eski);
-        const iplikler = terbiyeGonderilenIplikler(o);
-        const dm = terbiyeDefterModeli(o);
-        return `${bilgi.length ? `<div style="padding-top:10px;font-size:13px;line-height:1.6;color:#344054">${bilgi.join(' · ')}</div>` : ''}
-            ${o.tanim.not ? `<div class="soluk" style="padding-top:6px">📝 ${esc(o.tanim.not)}</div>` : ''}
-            ${bilgiSatiri('İstenen termin', o.istenenTermin ? fasonTarihYaz(o.istenenTermin) : '—')}${bilgiSatiri('Boyahanenin verdiği', o.boyahaneTermin ? fasonTarihYaz(o.boyahaneTermin) : '— girilmedi')}
-            ${gecmis.map(g => bilgiSatiri(g.tur === 'BOYAHANE' ? 'Termin değişti (boyahane)' : 'Termin değişti (istenen)', `${fasonTarihYaz(g.eski)} → ${g.yeni ? fasonTarihYaz(g.yeni) : 'silindi'} · ${g.user || ''}`)).join('')}
-            ${o.tur === 'BOBIN' ? bilgiSatiri('Bobin', [terbiyeBobinTipAd(o.tanim.bobin_tipi), o.tanim.bobin_kg ? `${fasonFmtM(fasonTakipNum(o.tanim.bobin_kg, 3))} kg / bobin` : ''].filter(Boolean).join(' · ') || 'tipi / ağırlığı girilmedi') : ''}
-            ${iplikler.map(v => bilgiSatiri(v.metin || '—', `${fasonFmtM(v.kg)} kg${v.top ? ' · ' + fasonFmtI(v.top) + ' bobin' : ''}`)).join('')}
-            ${o.tur === 'KUMAS' ? bilgiSatiri('Talimat', terbiyeKumasTeknikMetin(o.tanim) || 'en / gramaj / tolerans / tuşe girilmedi') : ''}
-            ${dm.satirlar.length ? `<div style="font-weight:700;padding:10px 0 4px">⚖ Giden ↔ gelen${dm.oran != null ? ` <span class="soluk" style="font-weight:400">· gelen / giden %${esc(fasonFmtM(dm.oran))}</span>` : ''}</div>
-                ${dm.satirlar.map(({ h, giden, v, kalan }) => { const t = FASON_TIPLER[h.tip] || {};
-                    return `<div class="bilgi-satir"><span><span style="font-weight:500">${esc(fasonTarihYaz(h.tarih))} · ${esc(t.ikon || '')} ${esc(t.ad || h.tip)}</span>
-                        <span class="soluk" style="display:block;font-size:12px">${esc(o.tur === 'BOBIN' ? [h.iplik_kodu, h.iplik_ad, h.lot_no ? 'lot ' + h.lot_no : ''].filter(Boolean).join(' · ') : [h.kumas_kodu, h.kumas_ad].filter(Boolean).join(' · '))}${h.fis_no ? ' · irs. ' + esc(h.fis_no) : ''}</span></span>
-                        <span class="d" style="text-align:right"><span style="color:${giden ? '#0B7EA8' : '#067647'}">${giden ? '+' : '−'}${esc(terbiyeMiktar(v, A))}</span><span class="soluk" style="display:block;font-size:12px">kalan ${esc(terbiyeMiktar(kalan, A))}</span></span></div>`; }).join('')}` : ''}`;
     }
 
     /* ── Numune ── */
@@ -1878,7 +1790,7 @@
        Kullanıcılar     erpAdminKullanicilariOku / erpAdminListeModeli (03) + erpAktifYukle / erpAktifHesapla (17) — yalnız görüntü
        Stok sayımı      assets/stok-sayim.js: sayimSatirlariOlustur / sayimFiltreleSatirlar / sayimMobilFiltrele / sayimMobilSayilari,
                         giriş stokSayimSayiYaz / stokSayimSayiEkle, oturum stokSayimOturumBaslat / Duraklat, kayıt stokSayimKaydet (TEK yazıcı)
-       Fason cari       fasonCariListesi / fasonEkstreModeli / fasonDefterSatirlari (12) — dokuma, konfeksiyon, terbiye
+       Fason cari       fasonCariListesi / fasonEkstreModeli / fasonDefterSatirlari (12) — dokuma, konfeksiyon
        Fotoğraf         sipariş: siparisFotoEkleDosyalarla (08) · kart: kartFotografKaydet (01)
        Ürün ağacı       yönetici: uaSecimAyarla + uaAsamaKucukTikla / uaAsamaSiraDegistir / uaUrunTeknikGenelGuncelle / uaFieldGuncelle /
                         uaAksesuarGenelGuncelle / uaKaydet (06) ════ */
@@ -1970,7 +1882,7 @@
 
     /* ── Günlük işlemler ── */
     const GI_EKRAN = { SIPARIS: null, KART: 'KART_LISTE', DEPO: 'DEPO_HAREKET_LISTE', KESIM: 'KONFEKSIYON_KESIM', KESIM_ONU: 'KONFEKSIYON_KESIM', YIKAMA: 'KONFEKSIYON_YIKAMA',
-        DOKUMA_DEPO: 'DOKUMA_DEPO', TEZGAH: 'TEZGAH_PLANLAMA', DOKUMA: 'DOKUMA_TAKIP', TERBIYE: 'BOYAHANE_URETIM', NUMUNE: 'NUMUNE', KULLANICI: 'KULLANICI_YONETIMI', DOKUMA_FASON: 'DOKUMA_FASON_TAKIP' };
+        DOKUMA_DEPO: 'DOKUMA_DEPO', TEZGAH: 'TEZGAH_PLANLAMA', DOKUMA: 'DOKUMA_TAKIP', NUMUNE: 'NUMUNE', KULLANICI: 'KULLANICI_YONETIMI', DOKUMA_FASON: 'DOKUMA_FASON_TAKIP' };
     function giGovde() {
         const s = D.st;
         if (!erpIsAdmin()) return yalnizYonetici();
@@ -2124,12 +2036,12 @@
         return true;
     }
 
-    /* ── Fason firmalar & cari + işlem defteri (dokuma / konfeksiyon / terbiye) ── */
+    /* ── Fason firmalar & cari + işlem defteri (dokuma / konfeksiyon) ── */
     function fasonCariGovde(alan) {
         const s = D.st;
         const fiyat = fasonFiyatGorur();
         const l = kfAra(fasonCariListesi(alan), r => [r.ad]);
-        const alanAd = (a) => ({ DOKUMA: 'Dokuma', TERBIYE: 'Terbiye (boyahane)' })[a] || 'Konfeksiyon';
+        const alanAd = (a) => ({ DOKUMA: 'Dokuma' })[a] || 'Konfeksiyon';
         const metin = (o) => String(fasonParaMetin(o)).replace(/<br>/g, ' · ');
         const kartlar = l.slice(0, s.limit).map(r => {
             const anahtar = 'C|' + r.key;
@@ -2442,7 +2354,6 @@
                 else if (D.ekran === 'SEVKIYAT') fisYukle(true);
                 else if (D.ekran === 'YAPILACAKLAR') { D.dk.yd = false; ydYukle(true); }
                 else if (D.ekran === 'RAPORLAR') { D.dk.rp = false; rpYukle(true); }
-                else if (D.ekran === 'BOYAHANE_URETIM') { D.dk.tb = false; tbYukle(true); }
                 else if (D.ekran === 'NUMUNE') { D.dk.nm = false; D.dk.nmTam = {}; nmYukle(true); }
                 else if (D.ekran === 'URUN_AGACI' || D.ekran === 'TEKNIK_FOY') { D.dk.uaOku = false; uaYukle(); }
                 else if (D.ekran === 'GUNLUK_ISLEMLER') { D.dk.gi = false; giYukle(true); }
@@ -2668,6 +2579,8 @@
         const asilRpc = client.rpc.bind(client);
         client.rpc = (ad, ...rest) => (YK_OKUMA_RPC.test(String(ad || '')) || YK_IZLEME_RPC.test(String(ad || ''))
             || (String(ad) === 'erp_sayim_yaz' && D.ekran === 'STOK_SAYIM')
+            /* Bildirim (46-bildirim.js, 02.11.2026): kişi KENDİ mesajını okur / gördüğünü bildirir / onaylar — başka veri yazmaz */
+            || /^erp_bildirim_(bekleyen|goruldu|onayla)$/.test(String(ad))
             /* M8c (28.10.2026): anahtar 'iplik' YENI'de iplik sayım hareketleri tek iplik kapısından — yalnız sayım ekranında, yalnız sayım işi */
             || (String(ad) === 'erp_iplik_yaz' && D.ekran === 'STOK_SAYIM' && rest[0] && rest[0].p_istek && rest[0].p_istek.ekran === 'STOK_SAYIM')
             /* M7c (30.10.2026): anahtar 'recete' YENI'de ürün ağacı kabı tek kapıdan — bugünkü kural (yalnız yönetici, Ürün Ağacı ekranı), yalnız 'yaz' (sıfırlama yok) */

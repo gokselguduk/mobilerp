@@ -6,7 +6,7 @@ window.__ERP_BUILD = {
 
     label: '',
 
-    version: '1.1.44',
+    version: '2.0.3',
 
     supabase: {
 

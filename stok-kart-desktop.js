@@ -331,7 +331,7 @@
                     <td colspan="3" style="padding:4px 3px;vertical-align:middle">
                         <label for="val-mamul-v${v}-foto" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;border:1px dashed var(--border2);border-radius:5px;padding:3px 6px;background:var(--surface);font-size:8px;color:var(--text3);white-space:nowrap">
                             <img id="val-mamul-v${v}-foto-preview" style="width:32px;height:32px;object-fit:contain;border-radius:4px;border:1px solid var(--border);background:var(--surface2);display:none">
-                            <span id="val-mamul-v${v}-foto-ph">📷 Ekle</span>
+                            <span id="val-mamul-v${v}-foto-ph">${window.ERP_MOBIL_LITE ? '📷 ' : ''}Ekle</span>
                         </label>
                         <input type="file" id="val-mamul-v${v}-foto" accept="image/*" class="hidden" onchange="mamulVaryantFotoYukle(${v},this)">
                     </td>
@@ -427,12 +427,12 @@
             k.desen_kodu, k.stok_kodu, k.urun_adi, k.desen_adi, k.firma, k.kumas_cinsi, k.renk,
             k.atki_renkleri,
             a.desen_kodu, a.urun_adi, a.desen_adi, a.firma, a.kumas_cinsi
-        ].map(x => String(x || '').toLocaleLowerCase('tr-TR')).join(' ');
+        ].map(x => erpAramaKatla(String(x || ''))).join(' ');
     }
     window.mamulDepoAramaMetni = mamulDepoAramaMetni;
 
     function mamulDepoAramaSonuclari(q, limit = 24) {
-        const qLower = String(q || '').trim().toLocaleLowerCase('tr-TR');
+        const qLower = erpAramaKatla(String(q || '').trim());
         if (!qLower) return [];
 
         const kartlar = (dataCache.kumas_kutuphanesi || []).filter(x =>
@@ -476,7 +476,7 @@
             const ana = mamulAnaKodBul(kod);
             const grup = anaMap[ana] || { ana: null, varyantlar: [] };
             const anaKart = grup.ana;
-            const kodHit = kod.toLocaleLowerCase('tr-TR').includes(qLower);
+            const kodHit = erpAramaKatla(kod).includes(qLower);
             const metinHit = mamulDepoAramaMetni(k, anaKart).includes(qLower);
             if (!kodHit && !metinHit) return;
 
@@ -552,7 +552,7 @@
 
 
     function mamulDepoStokAramaMetni(stokKodu, detay, ek) {
-        return [
+        return erpAramaKatla([
             stokKodu,
             detay?.desen,
             detay?.urun,
@@ -562,7 +562,7 @@
             detay?.musteri,
             detay?.grup,
             ek
-        ].filter(Boolean).join(' ').toLowerCase();
+        ].filter(Boolean).join(' '));
     }
     window.mamulDepoStokAramaMetni = mamulDepoStokAramaMetni;
 
@@ -2553,7 +2553,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         const enCm = (v) => { const t = String(v || '').trim(); return t ? esc(/^\d+([.,]\d+)?$/.test(t) ? `${t} cm` : t) : '—'; };
         const enMini = (d.tarak_eni || d.mamul_en) ? ` · ${esc(d.tarak_eni || '—')} / ${esc(d.mamul_en || '—')}` : '';
         const expandBtn = cokluVaryant
-            ? `<button type="button" class="mamul-stok-grid__expand" onclick="kumasKartListeToggle('${anaEsc}', event)" title="Terbiye / renk varyantlarını aç-kapat">${expanded ? '▼' : '▶'}</button>`
+            ? `<button type="button" class="mamul-stok-grid__expand" onclick="kumasKartListeToggle('${anaEsc}', event)" title="Terbiye / renk varyantlarını aç-kapat">${skOkHtml(expanded)}</button>`
             : `<span class="mamul-stok-grid__expand mamul-stok-grid__expand--ghost"></span>`;
         const rowCls = `sk-kart-row${expanded ? ' is-expanded' : ''}`;
         const row = `<div class="${rowCls}"><div class="mamul-stok-liste-grid mamul-stok-liste-grid--row kumas-stok-liste-grid${expanded ? ' mamul-stok-liste-grid--expanded' : ''}" onclick="if(!event.target.closest('button'))showDetail(${idx})" title="Dokuma talimat kartını aç">
@@ -2787,6 +2787,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         return String(document.getElementById('search')?.value || '').trim();
     }
     window.stokKartAraYaz = function (v) {
+        if (typeof stokKartListeLimitSifirla === 'function') stokKartListeLimitSifirla();
         const el = document.getElementById('sk-kart-ara');
         window._stokKartAraOdak = {
             pos: el && document.activeElement === el ? el.selectionStart : String(v || '').length
@@ -3797,7 +3798,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         const { d, toplamStok, renkOzet } = mamulKartListeSatirModeli(grup);
         const anaEsc = typeof erpAttr === 'function' ? erpAttr(grup.anaKod) : grup.anaKod;
         const row = `<div class="sk-kart-row${expanded ? ' is-expanded' : ''}"><div class="mamul-stok-liste-grid mamul-stok-liste-grid--row${expanded ? ' mamul-stok-liste-grid--expanded' : ''}" onclick="if(!event.target.closest('button'))showDetail(${idx})" title="Detaylı üretim kartını aç">
-            <button type="button" class="mamul-stok-grid__expand" onclick="mamulKartListeToggle('${anaEsc}', event)" title="Renk / atkı varyantlarını aç-kapat">${expanded ? '▼' : '▶'}</button>
+            <button type="button" class="mamul-stok-grid__expand" onclick="mamulKartListeToggle('${anaEsc}', event)" title="Renk / atkı varyantlarını aç-kapat">${skOkHtml(expanded)}</button>
             <span class="mamul-stok-liste-grid__cell mamul-stok-liste-grid__cell--kod">${typeof pdfEsc === 'function' ? pdfEsc(grup.anaKod) : grup.anaKod}</span>
             <span class="mamul-stok-liste-grid__cell">${typeof pdfEsc === 'function' ? pdfEsc(d.tarih || '—') : (d.tarih || '—')}</span>
             <span class="mamul-stok-liste-grid__cell">${typeof pdfEsc === 'function' ? pdfEsc(d.musteri || '—') : (d.musteri || '—')}</span>
@@ -3848,6 +3849,37 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         );
     }
     window.stokKartKumasGruplari = stokKartKumasGruplari;
+    /* Masaüstü (04.11.2026 görsel yenileme): sayfa adımı, ok simgesi, bölüm açma; telefonda eski davranış */
+    window.stokKartSayfaAdim = function () { return window.ERP_MOBIL_LITE ? Infinity : 50; };
+    window._skListeLimit = window._skListeLimit || {};
+    window.stokKartListeLimitSifirla = function () { window._skListeLimit = {}; };
+    window.stokKartListeLimit = function (tab) {
+        const v = window._skListeLimit[tab];
+        return Number.isFinite(v) && v > 0 ? v : window.stokKartSayfaAdim();
+    };
+    window.stokKartDahaFazla = function (tab) {
+        window._skListeLimit[tab] = window.stokKartListeLimit(tab) + window.stokKartSayfaAdim();
+        if (typeof loadData === 'function') loadData();
+    };
+    window.stokKartDahaFazlaHtml = function (tab, toplam, lim) {
+        if (window.ERP_MOBIL_LITE || !(toplam > lim)) return '';
+        return `<div class="sk2-daha"><span>${lim.toLocaleString('tr-TR')} / ${toplam.toLocaleString('tr-TR')} kart gösteriliyor</span>
+            <button type="button" class="sk2-daha-btn" onclick="stokKartDahaFazla('${tab}')">${window.stokKartSayfaAdim()} tane daha</button></div>`;
+    };
+    window.skFotoIkon = function () {
+        if (window.ERP_MOBIL_LITE || !document.getElementById('sbi-kart')) return '📷';
+        return '<svg class="svk2-ikon" aria-hidden="true" style="width:16px;height:16px"><use href="#sbi-kart"/></svg>';
+    };
+    window.skOkHtml = function (acik) {
+        if (window.ERP_MOBIL_LITE || !document.getElementById('sbi-asagi')) return acik ? '▼' : '▶';
+        return `<svg class="svk2-ikon sk2-ok${acik ? ' is-acik' : ''}" aria-hidden="true"><use href="#sbi-asagi"/></svg>`;
+    };
+    window._sk2Acik = window._sk2Acik || {};
+    window.sk2BolumToggle = function (id) {
+        window._sk2Acik[id] = !window._sk2Acik[id];
+        const el = document.querySelector('.stok-kart-grup-bolum[data-sk2="' + id + '"]');
+        if (el) el.classList.toggle('is-acik', !!window._sk2Acik[id]);
+    };
     function stokKartListeOzetHtml() {
         if (appMode !== 'KART_LISTE') return '';
         try {
@@ -3888,6 +3920,30 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
                     <button type="button" onclick="setAppMode('MAMUL_KART_GIRIS')" class="btn-pro btn-primary-pro" style="padding:7px 10px;font-size:10px">🧥 Mamül</button>
                    </div>`
                 : `<button type="button" onclick="yeniKartGiris()" class="btn-pro btn-primary-pro" style="padding:7px 14px;font-size:10px">${yeniKartGirisBaslikMetin().buton}</button>`;
+            if (!window.ERP_MOBIL_LITE) {
+                const ikonS = (s, y) => document.getElementById(s) ? `<svg class="svk2-ikon" aria-hidden="true"><use href="#${s}"/></svg>` : y;
+                const sekme = (id, ad, n) => `<button type="button" class="sip-sekme${archiveTab === id ? ' on' : ''}" onclick="switchArchiveTab('${id}')" title="${esc(ad)} kartlarını göster">${ad}<b>${(n || 0).toLocaleString('tr-TR')}</b></button>`;
+                const yeniD = (mod, ad) => `<button type="button" class="sk2-btn" onclick="setAppMode('${mod}')">${ikonS('sbi-arti', '+')}${ad}</button>`;
+                const yeniGrup = archiveTab === 'TUMU'
+                    ? `<span class="sk2-yeni">${yeniD('IPLIK_KART_GIRIS', 'İplik')}${yeniD('KUMAS_KART_GIRIS', 'Kumaş')}${yeniD('MAMUL_KART_GIRIS', 'Mamül')}</span>`
+                    : `<button type="button" class="sk2-btn sk2-btn--ana" onclick="yeniKartGiris()">${ikonS('sbi-arti', '+')}${esc(yeniKartGirisBaslikMetin().buton.replace(/^[^\p{L}\p{N}]+/u, ''))}</button>`;
+                return `<div class="sk2-bar">
+                    <div class="sk2-sekmeler">${sekme('TUMU', 'Tümü', hepsi.toplam)}${sekme('IPLIK', 'İplik', hepsi.iplik)}${sekme('KUMAS', 'Kumaş', hepsi.kumas)}${sekme('MAMUL', 'Mamül', hepsi.mamul)}</div>
+                    <div class="sk2-arac">
+                        <div class="sk2-ara">
+                            <span class="sk2-ara-ikon" aria-hidden="true">${ikonS('sbi-ara', '')}</span>
+                            <input id="sk-kart-ara" type="search" class="pro-input" autocomplete="off" value="${esc(q)}"
+                                placeholder="Kart ara — kod, desen, müşteri, renk, ebat, iplik no, lot"
+                                oninput="stokKartAraYaz(this.value)">
+                        </div>
+                        ${q ? `<button type="button" onclick="stokKartAraYaz('')" class="sk2-btn">✕ Temizle</button>` : ''}
+                        <button type="button" onclick="stokKartIkizToggle()" class="sk2-btn" title="Birkaç harf farkıyla iki kez açılmış olabilecek kartları gösterir">${window._stokKartIkizAcik ? 'İkiz listesini kapat' : 'Olası ikiz kartlar'}</button>
+                        ${typeof kartGecmisiAc === 'function' ? `<button type="button" onclick="kartGecmisiAc()" class="sk2-btn" title="Silinen, düzenlenen ve yeni açılan stok kartları (kim, ne zaman, ne değişti)">${ikonS('sbi-gunluk', '')}Kart geçmişi</button>` : ''}
+                        ${yeniGrup}
+                    </div>
+                    ${q ? `<div class="sk2-bulunan" style="color:${toplam ? 'var(--text2)' : 'var(--rose-c)'}">${toplam ? `<b>${toplam}</b> kart bulundu (${hepsi.toplam} karttan)` : 'Uyan kart yok'}</div>` : ''}
+                </div>${stokKartIkizPanelHtml()}`;
+            }
             return `<div class="stok-kart-toolbar">
                 <div class="stok-kart-toolbar__head">
                     <div>
@@ -3929,9 +3985,9 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
 
     function stokKartGrupluListeHtml(iplikRows, kumasRows, mamulRows) {
         const bolumler = [
-            { id: 'IPLIK', baslik: '🧶 İplik Stok Kartları', renk: 'var(--accent2)', satirlar: iplikRows },
-            { id: 'KUMAS', baslik: '🏁 Kumaş Stok Kartları', renk: 'var(--emerald-c)', satirlar: kumasRows },
-            { id: 'MAMUL', baslik: '🧥 Mamül Stok Kartları', renk: 'var(--amber-c)', satirlar: mamulRows },
+            { id: 'IPLIK', baslik: '🧶 İplik Stok Kartları', renk: 'var(--accent2)', satirlar: iplikRows, simge: 'sbi-iplik', ad: 'İplik stok kartları' },
+            { id: 'KUMAS', baslik: '🏁 Kumaş Stok Kartları', renk: 'var(--emerald-c)', satirlar: kumasRows, simge: 'sbi-kumas', ad: 'Kumaş stok kartları' },
+            { id: 'MAMUL', baslik: '🧥 Mamül Stok Kartları', renk: 'var(--amber-c)', satirlar: mamulRows, simge: 'sbi-mamul', ad: 'Mamül stok kartları' },
         ];
         let html = '';
         let globalIdx = 0;
@@ -3940,6 +3996,17 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             const bolumCls = b.id === 'IPLIK' ? ' stok-kart-grup-bolum--iplik'
                 : b.id === 'KUMAS' ? ' stok-kart-grup-bolum--kumas'
                 : b.id === 'MAMUL' ? ' stok-kart-grup-bolum--mamul' : '';
+            const yeniG = !window.ERP_MOBIL_LITE;
+            const sk2Acik = !!window._sk2Acik[b.id] || !!stokKartAktifArama();
+            if (yeniG) {
+                const ik = document.getElementById(b.simge) ? `<svg class="svk2-ikon" aria-hidden="true"><use href="#${b.simge}"/></svg>` : '';
+                html += `<div class="stok-kart-grup-bolum sk2-bolum${bolumCls}${sk2Acik ? ' is-acik' : ''}" data-sk2="${b.id}">
+                <div class="sk2-bolum-head" onclick="sk2BolumToggle('${b.id}')" role="button" tabindex="0">
+                    <span class="sk2-bolum-ok">${skOkHtml(true)}</span>
+                    <span class="sk2-bolum-ad">${ik}${b.ad}</span>
+                    <span class="sk2-bolum-say">${b.satirlar.length.toLocaleString('tr-TR')} kart</span>
+                </div><div class="sk2-bolum-govde">`;
+            } else
             html += `<div class="stok-kart-grup-bolum${bolumCls} panel-box" style="border-left-color:${b.renk}">
                 <div class="stok-kart-grup-bolum__head">
                     <div class="stok-kart-grup-bolum__title" style="color:${b.renk}">${b.baslik}</div>
@@ -3949,7 +4016,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
                     </div>
                 </div>`;
             if (!b.satirlar.length) {
-                html += `<div style="font-size:10px;color:var(--text3);padding:6px 4px">Bu grupta kayıtlı kart yok.</div>`;
+                html += `<div class="sk2-bos" style="font-size:10px;color:var(--text3);padding:6px 4px">Bu grupta kayıtlı kart yok.</div>`;
             } else if (b.id === 'MAMUL') {
                 html += mamulStokListeTabloBaslikHtml();
                 mamulKartListeGruplariOlustur(b.satirlar).forEach(grup => {
@@ -3987,7 +4054,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
                 });
                 html += `</div>`;
             }
-            html += `</div>`;
+            html += (!window.ERP_MOBIL_LITE ? '</div>' : '') + `</div>`;
         });
         window._stokKartTumuCurrentData = merged;
         return html;
@@ -4047,9 +4114,9 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
     }
 
     function siparisMamulGrupEslestir(grup, q) {
-        const s = String(q || '').trim().toLocaleLowerCase('tr-TR');
+        const s = erpAramaKatla(String(q || '').trim());
         if (!s) return true;
-        const ana = String(grup?.anaKod || '').toLocaleLowerCase('tr-TR');
+        const ana = erpAramaKatla(String(grup?.anaKod || ''));
         const anaNorm = ana.replace(/-/g, '');
         const sNorm = s.replace(/-/g, '');
         if (ana.includes(s) || anaNorm.includes(sNorm)) return true;
@@ -4077,7 +4144,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             k.desen_kodu, k.desen_adi, k.urun_adi, k.firma, k.kumas_cinsi, k.renk,
             siparisMamulEbatOku(k),
             a.desen_adi, a.urun_adi, a.firma, a.kumas_cinsi
-        ].map(x => String(x || '').toLocaleLowerCase('tr-TR')).join(' ');
+        ].map(x => erpAramaKatla(String(x || ''))).join(' ');
     }
 
     function siparisMamulKaynakOku(k) {
@@ -4587,7 +4654,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
     }
 
     function siparisMamulSeciciGruplariFiltrele(q) {
-        const s = String(q || '').trim().toLocaleLowerCase('tr-TR');
+        const s = erpAramaKatla(String(q || '').trim());
         if (!s) return siparisMamulGruplariTopla();
         return siparisMamulGruplariTopla().filter(g => siparisMamulGrupEslestir(g, s));
     }
@@ -4600,7 +4667,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             siparisMamulSeciciRender(siparisMamulGruplariTopla().slice(0, 200));
             return;
         }
-        const sLower = s.toLowerCase();
+        const sLower = erpAramaKatla(s);
         let filtreli = siparisMamulSeciciGruplariFiltrele(s);
         if (!filtreli.length && typeof mamulDepoAramaSonuclari === 'function') {
             const matches = mamulDepoAramaSonuclari(s, 200);
@@ -4704,7 +4771,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
     const siparisKumasRenkOku = (k) => String((typeof kumasKartRenkOku === 'function' ? kumasKartRenkOku(k) : k?.renk) || '').trim().toLocaleUpperCase('tr-TR');
     function siparisKumasAramaMetni(k) {
         return [siparisKumasKod(k), k?.desen_adi, k?.urun_adi, k?.kumas_cinsi, k?.firma, siparisKumasRenkOku(k), siparisKumasEnOku(k)]
-            .map(x => String(x || '').toLocaleLowerCase('tr-TR')).join(' ');
+            .map(x => erpAramaKatla(String(x || ''))).join(' ');
     }
     function siparisKumasGruplariTopla() {
         const liste = siparisKumasKartlariTopla();
@@ -4762,7 +4829,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         if (foot) foot.textContent = `${siparisKumasSeciciGruplar.length} kumaş · ${varyant} renk varyantı`;
     }
     function siparisKumasSeciciAra(q) {
-        const s = String(q || '').trim().toLocaleLowerCase('tr-TR');
+        const s = erpAramaKatla(String(q || '').trim());
         let gruplar = siparisKumasGruplariTopla();
         if (s) {
             const sNorm = s.replace(/-/g, '');
@@ -4861,6 +4928,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         const hedef = String(tab || '').toUpperCase();
         if (!['TUMU', 'IPLIK', 'KUMAS', 'MAMUL'].includes(hedef)) return;
         archiveTab = hedef;
+        if (typeof stokKartListeLimitSifirla === 'function') stokKartListeLimitSifirla();
         if (typeof saveUiState === 'function') saveUiState({ archiveTab });
         if (appMode !== 'KART_LISTE') {
             setAppMode('KART_LISTE');
@@ -5618,8 +5686,8 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             return `<div class="${wrap}"><label class="pro-label">${label}</label><input id="${id}" type="${opts.type || 'text'}" class="pro-input" ${opts.extra || ''}></div>`;
         };
         const fotoInner = img
-            ? `<img id="img-preview" src="${img}"><span id="foto-placeholder" style="display:none">📷</span>`
-            : `<img id="img-preview" style="display:none" src=""><span id="foto-placeholder">📷</span>`;
+            ? `<img id="img-preview" src="${img}"><span id="foto-placeholder" style="display:none">${skFotoIkon()}</span>`
+            : `<img id="img-preview" style="display:none" src=""><span id="foto-placeholder">${skFotoIkon()}</span>`;
         return `
         <div class="mamul-sheet">
             <div class="mamul-sheet__flow">
@@ -5639,7 +5707,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
                 <div class="mamul-sheet__toolbar-right">
                     <label for="val-foto" class="mamul-sheet__foto-btn">${fotoInner} Foto</label>
                     <input type="file" id="val-foto" onchange="handleImageUpload(this)" class="hidden">
-                    <button type="button" onclick="mamulExcelSeciciAc()" class="btn-pro btn-primary-pro" style="padding:4px 10px;font-size:9px">📥 Excel</button>
+                    <button type="button" onclick="mamulExcelSeciciAc()" class="btn-pro btn-primary-pro" style="padding:4px 10px;font-size:9px">${window.ERP_MOBIL_LITE ? '📥 ' : ''}Excel</button>
                     <select id="val-durum" class="pro-input" style="width:auto;padding:3px 8px;font-size:9px;height:26px">
                         <option value="AKTİF">AKTİF</option>
                         <option value="PASİF">PASİF</option>
@@ -5874,23 +5942,23 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         return `<div class="iplik-kart-lot-row nu-atki-row${yeniCls}" data-lot-idx="${n}" style="display:flex;flex-direction:column;gap:8px;background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:10px 12px">
             <div style="display:grid;grid-template-columns:1.15fr 90px 1fr 1fr 1fr 32px;gap:8px;align-items:end">
                 <div>
-                    <div style="font-size:8px;font-weight:700;color:var(--accent2);font-family:'DM Mono',monospace;margin-bottom:3px">LOT NO ★</div>
+                    <div style="font-size:8px;font-weight:700;color:var(--accent2);font-family:'DM Mono',monospace;margin-bottom:3px">Lot no ★</div>
                     <input class="pro-input iplik-lot-no" value="${esc(lot.lot_no)}" placeholder="Lot / parti" style="font-family:'DM Mono',monospace;font-size:12px;border-color:rgba(139,92,246,0.25)" oninput="iplikKartLotToplamGuncelle()">
                 </div>
                 <div>
-                    <div style="font-size:8px;font-weight:700;color:var(--emerald-c);font-family:'DM Mono',monospace;margin-bottom:3px">MİKTAR (kg)</div>
+                    <div style="font-size:8px;font-weight:700;color:var(--emerald-c);font-family:'DM Mono',monospace;margin-bottom:3px">Miktar (kg)</div>
                     <input class="pro-input iplik-lot-miktar" type="text" inputmode="decimal" autocomplete="off" value="${lot.miktar_kg != null && lot.miktar_kg !== '' ? esc(lot.miktar_kg) : ''}" placeholder="0" style="font-family:'DM Mono',monospace;font-size:12px;text-align:right" oninput="iplikKartLotToplamGuncelle()">
                 </div>
                 <div>
-                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">MARKA</div>
+                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">Marka</div>
                     <input class="pro-input iplik-lot-marka" value="${esc(lot.marka)}" placeholder="KORTEKS…" style="font-size:11px;text-transform:uppercase">
                 </div>
                 <div>
-                    <div style="font-size:8px;font-weight:700;color:var(--cyan-c);font-family:'DM Mono',monospace;margin-bottom:3px">RENK</div>
+                    <div style="font-size:8px;font-weight:700;color:var(--cyan-c);font-family:'DM Mono',monospace;margin-bottom:3px">Renk</div>
                     <input class="pro-input iplik-lot-renk" value="${esc(lot.renk)}" placeholder="Renk / boya" style="font-size:11px">
                 </div>
                 <div>
-                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">TEDARİKÇİ</div>
+                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">Tedarikçi</div>
                     <input class="pro-input iplik-lot-tedarikci" value="${esc(lot.tedarikci)}" placeholder="Firma" style="font-size:11px;text-transform:uppercase">
                 </div>
                 <button type="button" onclick="this.closest('.iplik-kart-lot-row').remove();iplikKartLotToplamGuncelle()"
@@ -5898,7 +5966,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             </div>
             <div style="display:grid;grid-template-columns:1.1fr 1fr 1fr 90px 90px 80px;gap:8px;align-items:end">
                 <div>
-                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">KALİTE</div>
+                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">Kalite</div>
                     <select class="pro-input iplik-lot-kalite">
                         <option value="1. KALİTE"${sel(kalite, '1. KALİTE')}>1. Kalite</option>
                         <option value="2. KALİTE"${sel(kalite, '2. KALİTE')}>2. Kalite</option>
@@ -5906,23 +5974,23 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
                     </select>
                 </div>
                 <div>
-                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">DEPO</div>
+                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">Depo</div>
                     <input class="pro-input iplik-lot-depo" value="${esc(lot.depo_konum)}" placeholder="Konum" style="font-size:11px">
                 </div>
                 <div>
-                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">ÇUVAL RENGİ</div>
+                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">Çuval rengi</div>
                     <input class="pro-input iplik-lot-cuval-renk" value="${esc(lot.cuval_rengi)}" placeholder="Beyaz, mavi…" style="font-size:11px;text-transform:uppercase">
                 </div>
                 <div>
-                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">ÇUVAL / KOLİ</div>
+                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">Çuval / koli</div>
                     <input class="pro-input iplik-lot-cuval-adet" type="number" step="1" min="0" value="${lot.cuval_sayisi != null && lot.cuval_sayisi !== '' ? esc(lot.cuval_sayisi) : ''}" placeholder="0" style="font-family:'DM Mono',monospace;font-size:12px;text-align:right" oninput="iplikKartLotToplamGuncelle()">
                 </div>
                 <div>
-                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">FİYAT</div>
+                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">Fiyat</div>
                     <input class="pro-input iplik-lot-fiyat" type="number" step="0.01" value="${esc(lot.fiyat)}" placeholder="0.00" style="font-family:'DM Mono',monospace;font-size:11px">
                 </div>
                 <div>
-                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">PARA</div>
+                    <div style="font-size:8px;font-weight:700;color:var(--text3);font-family:'DM Mono',monospace;margin-bottom:3px">Para</div>
                     <select class="pro-input iplik-lot-para">
                         <option value="TRY"${sel(para, 'TRY')}>TL</option>
                         <option value="USD"${sel(para, 'USD')}>USD</option>
@@ -6182,7 +6250,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         const lotSay = lots.length;
         const rowCls = `sk-kart-row${expanded ? ' is-expanded' : ''}`;
         const row = `<div class="${rowCls}"><div class="mamul-stok-liste-grid mamul-stok-liste-grid--row iplik-kart-liste-grid${expanded ? ' mamul-stok-liste-grid--expanded' : ''}" onclick="${lotSay ? `iplikKartListeToggle(${idx})` : `showDetail(${idx})`}" title="Kartı aç / lotları göster">
-            <span class="mamul-stok-liste-grid__cell"><button type="button" class="mamul-stok-grid__expand" onclick="event.stopPropagation();iplikKartListeToggle(${idx})" style="opacity:${lotSay ? 1 : 0.35};cursor:${lotSay ? 'pointer' : 'default'}">${lotSay ? (expanded ? '▼' : '▶') : '·'}</button></span>
+            <span class="mamul-stok-liste-grid__cell"><button type="button" class="mamul-stok-grid__expand" onclick="event.stopPropagation();iplikKartListeToggle(${idx})" style="opacity:${lotSay ? 1 : 0.35};cursor:${lotSay ? 'pointer' : 'default'}">${lotSay ? skOkHtml(expanded) : '·'}</button></span>
             <span class="mamul-stok-liste-grid__cell mamul-stok-liste-grid__cell--kod">${esc(i.stok_kodu || '—')}</span>
             <span class="mamul-stok-liste-grid__cell">${esc(i.iplik_no || '—')}</span>
             <span class="mamul-stok-liste-grid__cell">${esc(i.cins || '—')}</span>
@@ -6234,8 +6302,8 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             return `<div class="${wrap}"><label class="pro-label">${label}</label><input id="${id}" type="${opts.type || 'text'}" class="pro-input" ${opts.extra || ''} placeholder="${opts.ph || ''}"></div>`;
         };
         const fotoInner = img
-            ? `<img id="img-preview" src="${img}"><span id="foto-placeholder" style="display:none">📷</span>`
-            : `<img id="img-preview" style="display:none" src=""><span id="foto-placeholder">📷</span>`;
+            ? `<img id="img-preview" src="${img}"><span id="foto-placeholder" style="display:none">${skFotoIkon()}</span>`
+            : `<img id="img-preview" style="display:none" src=""><span id="foto-placeholder">${skFotoIkon()}</span>`;
         return `
         <div class="mamul-sheet mamul-sheet--kumas">
             <div class="mamul-sheet__toolbar">
@@ -6632,8 +6700,8 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
     function iplikStokListeMetinEslesir(g, s) {
         if (!s) return true;
         const lotBlob = (g.lots || []).map(l => [l.lot_no, l.marka, l.cins, l.stok_kodu].join(' ')).join(' ');
-        const blob = [g.iplik_no, g.marka, g.cins, g.stok_kodu, lotBlob].join(' ').toLowerCase();
-        return blob.includes(s);
+        const blob = erpAramaKatla([g.iplik_no, g.marka, g.cins, g.stok_kodu, lotBlob].join(' '));
+        return blob.includes(erpAramaKatla(s));
     }
 
     function iplikStokListeFiltreliGruplar(hamGrps, s, filtre, ekFiltre) {
@@ -6670,6 +6738,14 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
     }
     window.iplikStokListeOzetDomGuncelle = iplikStokListeOzetDomGuncelle;
 
+    /* Satır açma oku (15.10.2026): masaüstü simge takımı, yoksa eski işaret */
+    function depoAcmaOku(acik) {
+        return document.getElementById('sbi-asagi')
+            ? `<svg class="depo-acma-ok${acik ? ' is-acik' : ''}" aria-hidden="true"><use href="#sbi-asagi"/></svg>`
+            : (acik ? '▾' : '▸');
+    }
+    window.depoAcmaOku = depoAcmaOku;
+
     /** İplik / Kumaş / Mamül depo listeleri — ortak üst kart şablonu */
     function depoStokShellHtml(cfg) {
         cfg = cfg || {};
@@ -6683,6 +6759,11 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             { id: cfg.heroId, val: heroVal, unit: heroUnit, lbl: cfg.heroLbl || 'Toplam', primary: true, neg: heroNeg },
             { id: cfg.countId || cfg.subId, val: cfg.countVal != null ? cfg.countVal : '0', lbl: cfg.countLbl || 'Kalem', primary: false }
         ];
+        /* Tür simgesi (15.10.2026): masaüstü simge takımı (shell.html sbi-iplik / sbi-kumas / sbi-mamul), yoksa eski emoji */
+        const simge = { iplik: 'sbi-iplik', kumas: 'sbi-kumas', mamul: 'sbi-mamul' }[variant];
+        const ikonHtml = simge && document.getElementById(simge)
+            ? `<svg class="depo-stok-ikon" aria-hidden="true"><use href="#${simge}"/></svg>`
+            : (cfg.icon || '📦');
         const metricsHtml = defaultMetrics.map((m) => {
             const neg = m.neg ? ' is-neg' : '';
             const pri = m.primary ? ' depo-stok-metric--primary' : '';
@@ -6694,19 +6775,14 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             </div>`;
         }).join('');
         return `<div id="${cfg.shellId || ''}" class="ms-ekran ms-ekran--${variant} depo-stok depo-stok--${variant}${desk ? ' ms-ekran--desk' : ''}">
-            <div class="depo-stok-hero">
-                <div class="depo-stok-hero__left">
-                    <div class="depo-stok-hero__icon" aria-hidden="true">${cfg.icon || '📦'}</div>
-                    <div class="depo-stok-hero__titles">
-                        <div class="depo-stok-hero__title">${cfg.title || 'Depo Stoğu'}</div>
-                        <div class="depo-stok-hero__desc">${cfg.desc || ''}</div>
-                    </div>
-                </div>
+            <!-- 15.10.2026 (2. sürüm): özet bandı = simge + rakamlar + düğmeler; ekranın adı üst çubukta,
+                 açıklama simgenin ipucunda. Sekme ve süzgeç tek satırda (süzgeç kompakt). -->
+            <div class="depo-stok-hero" aria-label="${cfg.title || 'Depo stoğu'}">
+                <div class="depo-stok-hero__icon" title="${(cfg.title || '') + (cfg.desc ? ' · ' + cfg.desc : '')}">${ikonHtml}</div>
                 <div class="depo-stok-hero__metrics">${metricsHtml}</div>
                 <div class="depo-stok-hero__actions">${cfg.toolsHtml || ''}</div>
             </div>
-            <div class="depo-stok-bar"><div class="ms-seg">${cfg.segHtml || ''}</div></div>
-            ${cfg.filtreBar || ''}
+            <div class="depo-stok-bar"><div class="ms-seg">${cfg.segHtml || ''}</div>${cfg.filtreBar || ''}</div>
             <div class="depo-stok-body"><div id="${cfg.dynamicId || ''}">${cfg.dynamicHtml || ''}</div></div>
         </div>`;
     }
@@ -6719,6 +6795,8 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
     function iplikStokHizliFiltreSet(id) {
         window.iplikStokHizliFiltre = id || 'POZITIF';
         window._iplikAcikIdx = null;
+        /* Yalnız liste gövdesi yenilenir; seçili sekme de güncellensin (15.10.2026 — eskiden eski sekmede kalıyordu) */
+        document.querySelectorAll('.depo-stok-bar .ms-seg-btn').forEach(b => b.classList.toggle('is-on', (b.getAttribute('onclick') || '').includes("('" + window.iplikStokHizliFiltre + "')")));
         if (typeof loadData === 'function') loadData({ iplikBodyOnly: true });
         else if (typeof iplikStokListeGovdeGuncelle === 'function') iplikStokListeGovdeGuncelle();
     }
@@ -6878,7 +6956,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
                 const lotN = Number(g.lot_sayisi || (g.lots || []).length || 0);
                 const open = acik === idx;
                 return `<tr class="iplik-stok-tr${open ? ' is-open' : ''}" onclick="iplikStokSatirAc(${idx})" title="Lotları aç/kapat">
-                    <td class="iplik-stok-chev">${open ? '▾' : '▸'}</td>
+                    <td class="iplik-stok-chev">${depoAcmaOku(open)}</td>
                     <td class="ms-kod">${esc(g.stok_kodu || '—')}</td>
                     <td><div class="ms-name">${esc(g.iplik_no || '—')}</div></td>
                     <td class="ms-ozellik">${esc(g.marka || '—')}</td>
@@ -6901,7 +6979,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             return `<article class="ms-row iplik-stok-card${open ? ' is-open' : ''}">
                 <button type="button" class="ms-row-main" onclick="iplikStokSatirAc(${idx})">
                     <div class="ms-row-top">
-                        <span class="ms-kod"><span class="iplik-stok-chev">${open ? '▾' : '▸'}</span> ${esc(g.stok_kodu || '—')}</span>
+                        <span class="ms-kod"><span class="iplik-stok-chev">${depoAcmaOku(open)}</span> ${esc(g.stok_kodu || '—')}</span>
                         <span class="ms-qty${qtyCls}">${kg.toLocaleString('tr-TR', { maximumFractionDigits: 1 })}<em>kg</em></span>
                     </div>
                     <div class="ms-name">${esc(g.iplik_no || '—')}</div>
@@ -6957,7 +7035,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         const filtreObj = opts.filtreObj || ozet.filtreObj || (typeof iplikStokListeFiltre !== 'undefined' ? iplikStokListeFiltre : { q: '', tip: 'HEPSİ', bas: '', bit: '' });
         const filtreBar = typeof stokListeFiltreBarHtml === 'function'
             ? stokListeFiltreBarHtml({
-                prefix: 'iplik-stok-f',
+                prefix: 'iplik-stok-f', kompakt: true,
                 filtre: filtreObj,
                 araPlaceholder: 'İplik no, stok kodu, marka, cins, lot…',
                 onChangeFn: 'iplikStokListeFiltreYenile',
@@ -7510,7 +7588,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
        (siparis_id boş, [SEVK_KUMAS:…][STOKTAN_SEVK:…]); yeni yazma / etiket yok. Yalnız sipariş no ya da
        sipariş müşterisi eşleşince (kart kodu / adıyla arama değişmez). */
     function kumasTopluAramaSade(s) {
-        return String(s || '').toLocaleLowerCase('tr-TR').replace(/ı/g, 'i').replace(/\s+/g, ' ').trim();
+        return erpAramaKatla(String(s || '')).replace(/ı/g, 'i').replace(/\s+/g, ' ').trim();
     }
     function kumasTopluKartliSiparisAdaylari(src, q) {
         const qs = kumasTopluAramaSade(q);
@@ -7665,11 +7743,11 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
     }
 
     function kumasTopluAramaBlob(r) {
-        return [
+        return erpAramaKatla([
             r && r.kod, r && r.ad, r && r.kumas_cinsi, r && r.firma, r && r.firmaArama, r && r.marka, r && r.renk, r && r.renk_kodu, r && r.lot_no,
             r && r.siparis_sno, r && r.siparisKaynak ? 'siparis kartsiz kodsuz' : '',
             r && r.tarak_eni, r && r.atki_sikligi, r && r.cozgu_sikligi, r && r.atki_ipi, r && r.cozgu_ipi
-        ].join(' ').toLocaleLowerCase('tr-TR');
+        ].join(' '));
     }
 
     function kumasTopluKaynakRenkHareketUygula(row, x) {
@@ -7816,7 +7894,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             const firmaHareket = String(x.firma || '').trim();
             if (firmaHareket) {
                 const blob = String(row.firmaArama || '');
-                if (!blob.toLocaleLowerCase('tr-TR').includes(firmaHareket.toLocaleLowerCase('tr-TR'))) {
+                if (!erpAramaKatla(blob).includes(erpAramaKatla(firmaHareket))) {
                     row.firmaArama = blob ? (blob + ' ' + firmaHareket) : firmaHareket;
                 }
                 if (!row.firma && !kumasTopluHareketCikisMi(x)) row.firma = firmaHareket;
@@ -7868,20 +7946,20 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         const q = String(raw || '').trim();
         if (!q) return { kod: '', row: null, hata: '' };
         const src = kumasTopluKaynakRows();
-        const qLower = q.toLocaleLowerCase('tr-TR');
+        const qLower = erpAramaKatla(q);
         let adaylar = src.filter(r => r.anahtar && r.anahtar === q);
-        if (!adaylar.length) adaylar = src.filter(r => String(r.kod || '').trim() && String(r.kod).toLocaleLowerCase('tr-TR') === qLower);
+        if (!adaylar.length) adaylar = src.filter(r => String(r.kod || '').trim() && erpAramaKatla(String(r.kod)) === qLower);
         if (!adaylar.length) {
             adaylar = src.filter(r => {
-                const ad = String(r.ad || '').toLocaleLowerCase('tr-TR');
-                const cins = String(r.kumas_cinsi || '').toLocaleLowerCase('tr-TR');
-                const firma = String(r.firma || r.marka || '').toLocaleLowerCase('tr-TR');
-                const sno = String(r.siparis_sno || '').toLocaleLowerCase('tr-TR');
+                const ad = erpAramaKatla(String(r.ad || ''));
+                const cins = erpAramaKatla(String(r.kumas_cinsi || ''));
+                const firma = erpAramaKatla(String(r.firma || r.marka || ''));
+                const sno = erpAramaKatla(String(r.siparis_sno || ''));
                 return (ad && ad === qLower) || (cins && cins === qLower) || (firma && firma === qLower) || (sno && sno === qLower);
             });
             /* Sipariş no birebir: kartlı kalemler de (stoktan sevk bağıyla) */
             const sipKartli = kumasTopluKartliSiparisAdaylari(src, q)
-                .filter(r => String(r._sipSno || '').toLocaleLowerCase('tr-TR') === qLower);
+                .filter(r => erpAramaKatla(String(r._sipSno || '')) === qLower);
             if (sipKartli.length) adaylar = adaylar.concat(sipKartli);
         }
         if (!adaylar.length) adaylar = src.filter(r => kumasTopluAramaBlob(r).includes(qLower));
@@ -8093,7 +8171,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             if (inp.value != null) row.query = inp.value;
             const drop = kumasTopluKodDropPortalaAl();
             if (!drop) return;
-            const q = String(row.query || '').trim().toLocaleLowerCase('tr-TR');
+            const q = erpAramaKatla(String(row.query || '').trim());
             let src = [];
             try { src = kumasTopluKaynakRows() || []; } catch (e) { console.warn('kumasTopluKaynakRows', e); }
             let adaylar;
@@ -8329,6 +8407,9 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         if (oz) oz.innerHTML = `<span><strong>${satir}</strong> geçerli satır</span><span><strong>${topMt.toLocaleString('tr-TR', { maximumFractionDigits: 2 })}</strong> mt · <strong>${topKg.toLocaleString('tr-TR', { maximumFractionDigits: 2 })}</strong> kg</span>`;
         const prev = document.getElementById('kumas-toplu-preview-ozet');
         if (prev) prev.textContent = `${satir} ürün · ${topMt.toLocaleString('tr-TR', { maximumFractionDigits: 2 })} mt / ${topKg.toLocaleString('tr-TR', { maximumFractionDigits: 2 })} kg`;
+        if (typeof sevkiyatFormAltOzetYaz === 'function') {
+            sevkiyatFormAltOzetYaz(`<b>${satir}</b> ürün · <b>${topMt.toLocaleString('tr-TR', { maximumFractionDigits: 2 })}</b> mt · <b>${topKg.toLocaleString('tr-TR', { maximumFractionDigits: 2 })}</b> kg`);
+        }
         kumasCekiFormOzetGuncelle();
     }
     window.kumasTopluOzetGuncelle = kumasTopluOzetGuncelle;
@@ -8694,7 +8775,6 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
                     <span class="mdf-ozet" id="kumas-toplu-preview-ozet">0 ürün · 0 mt / 0 kg</span>
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-                    ${isGiris ? '' : '<button type="button" class="mdf-ceki-btn" onclick="kumasCekiListeAc()">Çeki Listesi</button>'}
                     <button type="button" class="mdf-save" onclick="handleSave()">${isGiris ? 'Girişi kaydet' : 'Sevkiyatı kaydet'}</button>
                 </div>
             </div>
@@ -8717,13 +8797,6 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
                 <div style="margin-top:8px">
                     <label class="pro-label">Genel not</label>
                     <input id="val-notlar-toplu" class="pro-input" placeholder="İsteğe bağlı — muhasebe fişine yazılır">
-                </div>
-                <div style="margin-top:8px">
-                    <label class="pro-label">Boyahaneye mi gidiyor?</label>
-                    <select id="val-boyahane-toplu" class="pro-input">
-                        <option value="">Hayır</option>
-                        <option value="EVET">🎨 Evet — boyahaneye (kaydederken sorulur: Terbiye boya işi mi, müşteriye teslim mi)</option>
-                    </select>
                 </div>
                 <input type="hidden" id="val-teslim-tel">
                 <input type="hidden" id="val-sofor">
@@ -8752,6 +8825,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
                     <button type="button" class="btn-pro btn-secondary-pro" style="padding:5px 10px;font-size:11px" onclick="kumasTopluSatirEkle()">+ Satır</button>
                     <button type="button" class="btn-pro btn-secondary-pro" style="padding:5px 10px;font-size:11px" onclick="kumasTopluYapistir()">Excel yapıştır</button>
                     <button type="button" class="btn-pro btn-secondary-pro" style="padding:5px 10px;font-size:11px" onclick="kumasTopluSatirBaslat()">Temizle</button>
+                    ${isGiris ? '' : '<button type="button" class="btn-pro btn-secondary-pro mdf-ceki-btn" style="padding:5px 10px;font-size:11px" onclick="kumasCekiListeAc()">Çeki listesi</button>'}
                     <span class="mdf-hint">Sipariş no, ürün adı veya müşteri yazın. Stok kodu olmayan siparişler listeden seçilir. Metre zorunlu, kg isteğe bağlıdır.</span>
                 </div>
             </div>
@@ -8905,26 +8979,11 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         }
         const ok = typeof erpAskConfirm === 'function' ? await erpAskConfirm(onayMsg) : confirm(onayMsg);
         if (!ok) return;
-        /* Boyahaneye sevk (06.10.2026): bir kez sorulur — Terbiye boya işi (satırlar o işin gönderimi olur)
-           ya da müşteriye teslim (müşterinin boyahanesi, bize dönmez). Vazgeçilirse kayıt yapılmaz. */
-        let terbiyeBag = null;
-        if (movementType === 'ÇIKIŞ' && document.getElementById('val-boyahane-toplu')?.value === 'EVET' && typeof terbiyeSevkSor === 'function') {
-            const topMt = payloads.reduce((a, p) => a + Math.abs(Number(p.miktar_mt) || 0), 0);
-            const ilk = payloads[0] || {};
-            terbiyeBag = await terbiyeSevkSor({ tur: 'KUMAS', siparisId: ilk.siparis_id || '', malzeme: ilk.kumas_cinsi || ilk.stok_kodu || '', renk: ilk.renk || '',
-                miktarMetin: `${payloads.length} satır · ${topMt.toLocaleString('tr-TR')} m` });
-            if (!terbiyeBag) return;
-            payloads.forEach(p => {
-                p._fgid = terbiyeBag.tip === 'MUSTERI' ? '' : fasonId('fh');
-                p.notlar = `${p.notlar || ''}\n${terbiyeSevkNotEtiketi({ ...terbiyeBag, fgid: p._fgid }, p.notlar)}`;
-            });
-        }
         try { kumasTopluDropKapat(); } catch (e) {}
         isSaveInProgress = true;
         try {
             let insertPayload = payloads.map(x => {
                 const r = { ...x };
-                delete r._fgid;
                 delete r._ceki;
                 delete r.siparis_id;
                 delete r.kalem_idx;
@@ -8965,18 +9024,6 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
                     if (fis?.fis_no) fisNo = fis.fis_no;
                     cekiArsiv = payloads.some(p => Array.isArray(p._ceki) && p._ceki.length);
                 } catch (e) { console.warn('kumaş muhasebe fişi:', e?.message || e); }
-            }
-            /* Boya işi seçildiyse her satır o işin gönderimi (yeni işse ilk satırda açılır, sonrakiler ona eklenir) */
-            if (terbiyeBag && terbiyeBag.tip !== 'MUSTERI' && typeof terbiyeSevkBagla === 'function') {
-                let bag = terbiyeBag, bagli = 0;
-                for (const p of payloads) {
-                    const r = await terbiyeSevkBagla({ ...bag, fgid: p._fgid }, 'KUMAS', { kumas_kodu: p.stok_kodu, kumas_ad: p.kumas_cinsi, lot_no: p.lot_no,
-                        mt: p.miktar_mt, kg: p.miktar_kg, top: p.cuval_sayisi, fis_no: p.irsaliye_no, tarih: fasonBugun() }, 'kumas_stok', { sessiz: true });
-                    if (!r?.ok || !r.anahtar) break;
-                    bag = { tip: 'IS', anahtar: r.anahtar };
-                    bagli++;
-                }
-                if (bagli) erpToast(`${bagli} satır boya işine bağlandı: ${fasonBaglam(bag.anahtar).baslik}`, 'success', 5000);
             }
             if (typeof erpSyncTablesBackground === 'function') erpSyncTablesBackground(['kumas_stok']);
             else if (typeof syncAllData === 'function') syncAllData(false, { silent: true, light: true, tables: ['kumas_stok'] }).catch(() => {});
@@ -9173,7 +9220,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         const tek = typeof kumasKartTeknikDetay === 'function'
             ? kumasKartTeknikDetay((typeof kumasKutuphanesiKartBul === 'function' ? kumasKutuphanesiKartBul(g?.stok_kodu) : null) || g)
             : {};
-        const blob = [
+        const blob = erpAramaKatla([
             g.stok_kodu, g.urun_adi, g.urun_grubu, g.ana_grup,
             (typeof kumasStokListeAnaGrup === 'function' ? kumasStokListeAnaGrup(g) : ''),
             g.kumas_cinsi, g.firma, g.marka,
@@ -9181,8 +9228,8 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             (typeof kumasStokListeRenkOku === 'function' ? kumasStokListeRenkOku(g) : ''),
             (typeof kumasStokListeRenkKoduOku === 'function' ? kumasStokListeRenkKoduOku(g) : ''),
             tek.tarak_eni, tek.atki_sikligi, tek.cozgu_sikligi, tek.atki_ipi, tek.cozgu_ipi
-        ].join(' ').toLowerCase();
-        return !s || blob.includes(s);
+        ].join(' '));
+        return !s || blob.includes(erpAramaKatla(s));
     }
 
     /* Kumaş stoğu metreyle tutulur (sayım da metre sayar, kg'a dokunmaz). Eskiden "kg > 0 VEYA mt > 0"
@@ -9379,7 +9426,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         const filtreObj = opts.filtreObj || ozet.filtreObj || (typeof kumasStokListeFiltre !== 'undefined' ? kumasStokListeFiltre : { q: '', tip: 'HEPSİ', bas: '', bit: '' });
         const filtreBar = typeof stokListeFiltreBarHtml === 'function'
             ? stokListeFiltreBarHtml({
-                prefix: 'kumas-stok-f',
+                prefix: 'kumas-stok-f', kompakt: true,
                 filtre: filtreObj,
                 araPlaceholder: 'Ürün, stok kodu, kumaş cinsi, terbiye, ana grup, firma…',
                 onChangeFn: 'kumasStokListeFiltreYenile',

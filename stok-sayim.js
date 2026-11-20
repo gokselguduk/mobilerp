@@ -368,13 +368,13 @@ function sayimSatirlariOlustur() {
 }
 
 function sayimFiltreleSatirlar(rows) {
-    const q = _sayimAra.toLowerCase().trim();
+    const q = erpAramaKatla(_sayimAra).trim();
     if (!q) return rows;
     return rows.filter(r => {
-        const blob = [r.stok_kodu, r.kayit_kodu, r.lot_no, r.label, r.grup, r.marka, r.cins, r.iplik_no,
+        const blob = erpAramaKatla([r.stok_kodu, r.kayit_kodu, r.lot_no, r.label, r.grup, r.marka, r.cins, r.iplik_no,
             r.kumas_cinsi, r.terbiye, r.renk, r.ebat,
             r.tarak_eni, r.atki_sikligi, r.cozgu_sikligi, r.atki_ipi, r.cozgu_ipi,
-            r.kart?.firma, r.kart?.marka].join(' ').toLowerCase();
+            r.kart?.firma, r.kart?.marka].join(' '));
         return blob.includes(q);
     });
 }

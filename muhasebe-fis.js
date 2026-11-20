@@ -13,7 +13,9 @@ let _muhasebeFisCekiAktif  = null;
 let _muhasebeFisCacheAt  = 0;
 let _muhasebeFisListeLimit = 10;
 let _muhasebeFisStokKaynak = null;
-const MUHASEBE_FIS_SAYFA_ADIM = 10;
+const MUHASEBE_FIS_SAYFA_ADIM_TELEFON = 10;
+/* Masaüstünde 50'şer (04.11.2026 görsel yenileme, kullanıcı onayı); telefonda 10 */
+function muhasebeFisSayfaAdim() { return (typeof window !== 'undefined' && window.ERP_MOBIL_LITE) ? MUHASEBE_FIS_SAYFA_ADIM_TELEFON : 50; }
 const MUHASEBE_FIS_STOK_GUN = 120;
 const MUHASEBE_FIS_STOK_LIMIT = 600;
 const MUHASEBE_FIS_CACHE_MS = 120000;
@@ -317,13 +319,19 @@ function muhasebeFisSevkYerOku(h) {
     return yer.toUpperCase().replace(/İ/g, 'I').replace(/Ş/g, 'S').replace(/Ğ/g, 'G').replace(/Ü/g, 'U').replace(/Ö/g, 'O').replace(/Ç/g, 'C');
 }
 
+/** Boyahane teslimi / iadesi satırı mı (E2, [BOYA_GRUP:…] — ORTAK kural 30 ortakBoyaSatiriMi). SQL 30 erp_fis_grup 2. sürümü ile AYNI ölçüt:
+    Boyahane teslimi (ÇIKIŞ, firma = boyahane) fişe girer, iç birim transferi sayılmaz; iade (GİRİŞ) zaten fişe girmez. */
+function muhasebeFisBoyaSatiriMi(h) {
+    return typeof ortakBoyaSatiriMi === 'function' && ortakBoyaSatiriMi(h?.notlar);
+}
+
 /** İç birim transferleri muhasebe fişine girmez. */
 function muhasebeFisIcBirimSevkMi(h) {
     const yer = muhasebeFisSevkYerOku(h);
     const notlar = String(h?.notlar || '').toUpperCase();
-    // Dokuma Depo iç sevkiyat (konfeksiyon / terbiye / genel depo)
+    // Dokuma Depo iç sevkiyat (konfeksiyon / terbiye / genel depo); [BOYA_GRUP] taşıyan Boyahane teslimi iç birim DEĞİL (SQL 30)
     if (notlar.includes('DOKUMA_DEPO_SEVK')) {
-        return yer === 'KONFEKSIYON' || yer === 'BOYAHANE' || yer === 'GENEL_DEPO';
+        return yer === 'KONFEKSIYON' || (yer === 'BOYAHANE' && !muhasebeFisBoyaSatiriMi(h)) || yer === 'GENEL_DEPO';
     }
     if (yer === 'SIMTEKS DOKUMA' || yer === 'SIMTEKS KONFEKSIYON') return true;
     const firma = String(h?.firma || '').trim().toUpperCase()
@@ -345,7 +353,9 @@ function muhasebeFisKumasCikisHareketiMi(h) {
     // Dokuma hazırlık / iç stok hareketleri hariç; müşteri sevkiyatı dahil
     if (notlar.includes('DOKUMA_SEVKE_HAZIR')) return false;
     if (notlar.includes('DOKUMA_DEPO_SEVK') || notlar.includes('[DOKUMA_DEPO')) {
-        if (muhasebeFisSevkYerOku(h) !== 'MUSTERI') return false;
+        /* müşteriye sevk fiş alır; Boyahane teslimi ([BOYA_GRUP] + yer BOYAHANE, SQL 30 erp_fis_grup 2. sürüm) de alır; öbür iç sevkler almaz */
+        const yer = muhasebeFisSevkYerOku(h);
+        if (yer !== 'MUSTERI' && !(yer === 'BOYAHANE' && muhasebeFisBoyaSatiriMi(h))) return false;
     } else if (notlar.includes('DOKUMA_DEPO')) {
         return false;
     }
@@ -621,6 +631,8 @@ function muhasebeFisDokumaDepoKalem(p, taban) {
     }
     if (grup.toUpperCase() === 'MAMUL') grup = '';
     if (birim !== 'ADET' && birim !== 'MT' && birim !== 'KG') birim = adet > 0 ? 'ADET' : (kg > 1e-9 && !(mt > 1e-9) ? 'KG' : 'MT');
+    /* Boyahane teslimi (E2): fişte "Boyahaneye teslim · <ürün>" — müşteri sevki gibi okunmasın */
+    if (muhasebeFisBoyaSatiriMi(p)) ad = 'Boyahaneye teslim · ' + (ad || kod || '—');
     return {
         depo_grup: 'KUMAS',
         dokuma_depo: true,
@@ -691,7 +703,8 @@ function muhasebeFisFisMiktarYazi(k) {
     return k?.dokuma_depo ? muhasebeFisMiktarParcaYazi(muhasebeFisDokumaDepoMiktar(k)) : muhasebeFisKalemMiktarYazi(k);
 }
 
-function muhasebeFisKartBul(kod) {
+/* Yalnız KODLA kart (adla tahmin yok). */
+function muhasebeFisKartKoddan(kod) {
     const k = String(kod || '').trim();
     if (!k) return null;
     if (typeof kumasKutuphanesiKartBul === 'function') {
@@ -704,17 +717,40 @@ function muhasebeFisKartBul(kod) {
     }
     const u = k.toUpperCase();
     const list = typeof dataCache !== 'undefined' ? (dataCache.kumas_kutuphanesi || []) : [];
-    const kodHit = list.find(x =>
+    return list.find(x =>
         String(x.stok_kodu || '').trim().toUpperCase() === u ||
         String(x.desen_kodu || '').trim().toUpperCase() === u
-    );
-    if (kodHit) return kodHit;
-    const n = k.toLocaleLowerCase('tr-TR');
-    return list.find(x => {
-        const ad = String(x.urun_adi || '').trim().toLocaleLowerCase('tr-TR');
-        const desen = String(x.desen_adi || '').trim().toLocaleLowerCase('tr-TR');
-        return (ad && ad === n) || (desen && desen === n);
-    }) || null;
+    ) || null;
+}
+
+/* Ürün adı ya da desen adı bu ada eşit olan kartlar. */
+function muhasebeFisKartAdaylari(ad) {
+    const n = String(ad || '').trim().toLocaleLowerCase('tr-TR');
+    if (!n) return [];
+    const list = typeof dataCache !== 'undefined' ? (dataCache.kumas_kutuphanesi || []) : [];
+    return list.filter(x => {
+        const a = String(x.urun_adi || '').trim().toLocaleLowerCase('tr-TR');
+        const d = String(x.desen_adi || '').trim().toLocaleLowerCase('tr-TR');
+        return (a && a === n) || (d && d === n);
+    });
+}
+
+/* Kod tutmazsa adla: ilk denk gelen kart (kumaş / Dokuma Depo satırları; mamül satırı muhasebeFisKartAdlaTek kullanır). */
+function muhasebeFisKartBul(kod) {
+    return muhasebeFisKartKoddan(kod) || muhasebeFisKartAdaylari(kod)[0] || null;
+}
+
+/* Adla kart — yalnız ad TEK ürüne denk geliyorsa (aynı desen + ürün adı); birden çok FARKLI ürüne denk geliyorsa null.
+   10.11.2026, SF-2026-0508: canlıda 5 kartın ürün adı "BEZ" (peynir bezi sonsuz / raporlu, süt bezi ×2, astarlık);
+   kartsız mamül sevkinde listede ilk denk gelen kart alınıyordu → SP813 peynir bezi fişte süt bezi göründü
+   (kart listesinin sırası değişince başka ad). */
+function muhasebeFisKartAdlaTek(ad) {
+    const adaylar = muhasebeFisKartAdaylari(ad);
+    if (!adaylar.length) return null;
+    const anahtar = (x) => [x.desen_adi, x.urun_adi]
+        .map(v => String(v || '').trim().toLocaleLowerCase('tr-TR')).join('|');
+    const ilk = anahtar(adaylar[0]);
+    return adaylar.every(x => anahtar(x) === ilk) ? adaylar[0] : null;
 }
 
 function muhasebeFisNotEtiket(notlar, etiket) {
@@ -866,6 +902,8 @@ function muhasebeFisKalemFromPayload(p, depoGrup) {
         const anaGrup = typeof kumasStokListeAnaGrup === 'function'
             ? kumasStokListeAnaGrup({ stok_kodu: kod, ana_grup: bazKart?.ana_grup || kart?.ana_grup, urun_grubu: bazKart?.urun_grubu || kart?.urun_grubu })
             : String(bazKart?.ana_grup || kart?.ana_grup || '').trim();
+        /* Genel Depo'dan Boyahane teslimi (E2, siparişsiz satır): fişte "Boyahaneye teslim · <kumaş>" */
+        if (muhasebeFisBoyaSatiriMi(p)) urunAdi = 'Boyahaneye teslim · ' + (urunAdi || kumasCinsi || kod || '—');
         return {
             depo_grup: 'KUMAS',
             siparis_no: siparisNo,
@@ -887,6 +925,8 @@ function muhasebeFisKalemFromPayload(p, depoGrup) {
         };
     }
 
+    /* Mamül satırında kart adla TAHMİN EDİLMEZ (ad birden çok farklı ürüne denk gelebilir) */
+    kart = muhasebeFisKartKoddan(kod) || muhasebeFisKartAdlaTek(kod);
     let ad = String(p?.urun_adi || p?.kumas_cinsi || kod || '').trim();
     if ((!ad || ad === kod) && p?.notlar) {
         const mUrun = String(p.notlar).match(/\[SEVK_URUN:([^\]]+)\]/i);
@@ -923,8 +963,13 @@ function muhasebeFisKalemFromPayload(p, depoGrup) {
         }
     }
     if (!kart && ad) {
-        const kartAd = muhasebeFisKartBul(ad);
+        const kartAd = muhasebeFisKartKoddan(ad) || muhasebeFisKartAdlaTek(ad);
         if (kartAd) kart = kartAd;
+        else if (fromSip && muhasebeFisKartAdaylari(ad).length) {
+            /* Ad birden çok farklı ürüne denk geliyor: siparişin kalemindeki kart kodu karar verir (yoksa kart yok, ad hareketten) */
+            const kalemKart = muhasebeFisKartKoddan(fromSip.k.kod || fromSip.k.stok_kodu);
+            if (kalemKart) kart = kalemKart;
+        }
     }
     if (kart && typeof mamulTopluUrunDetayOlustur === 'function') {
         const d = mamulTopluUrunDetayOlustur(kart);
@@ -998,8 +1043,9 @@ function muhasebeFisHareketGruplarOlustur(kayitlar, depoGrup) {
                 let t = typeof depoNotlarStripMeta === 'function' ? depoNotlarStripMeta(raw || '') : String(raw || '');
                 t = muhasebeFisNotlarCekiMetniTemizle(t);
                 /* Dokuma Depo defter satırının iç izi ("[DOKUMA_DEPO_SEVK][DD_V2] KD:… · saat · kişi") fiş notu değildir */
-                if (muhasebeFisDokumaDepoSatiriMi({ notlar: raw })) {
-                    t = t.replace(/\[DOKUMA_DEPO_SEVK\]|\[DD_V2\]/gi, '').replace(/KD:\S+\s*·[^\[\n]*/g, '').trim();
+                if (muhasebeFisDokumaDepoSatiriMi({ notlar: raw }) || muhasebeFisBoyaSatiriMi({ notlar: raw })) {
+                    /* Boyahane teslimi (E2) de aynı iz yazısını taşır ("KD:boya<hareket> · saat · kişi"; Genel Depo satırında [DD_V2] yok) */
+                    t = t.replace(/\[DOKUMA_DEPO_SEVK\]|\[DD_V2\]|\[BOYA_IADE\]/gi, '').replace(/KD:\S+\s*·[^\[\n]*/g, '').trim();
                 }
                 return t;
             };
@@ -1102,7 +1148,7 @@ function muhasebeFisFiltreOku() { return _muhasebeFisFiltre || { q:'', tip:'HEPS
 
 function muhasebeFisFiltreYukle(partial) {
     _muhasebeFisFiltre = { ..._muhasebeFisFiltre, ...partial };
-    const valid = ['HEPSİ', 'MAMUL', 'KUMAS', 'IPLIK'];
+    const valid = ['HEPSİ', 'MAMUL', 'KUMAS', 'IPLIK', 'DOKUMA'];   /* DOKUMA eksikti: "Dokuma depo" seçimi sessizce Tümü'ye dönüyordu (04.11 görsel oturum) */
     const tip = String(_muhasebeFisFiltre.tip || 'HEPSİ').toUpperCase();
     _muhasebeFisFiltre.tip = valid.includes(tip) ? tip : 'HEPSİ';
 }
@@ -1118,7 +1164,7 @@ function muhasebeFisTarihGun(iso) {
 
 function muhasebeFisFiltreUygula(list, f) {
     f = f || {};
-    const q = String(f.q || '').trim().toLowerCase();
+    const q = erpAramaKatla(String(f.q || '').trim());
     const tip = String(f.tip || 'HEPSİ').toUpperCase();
     return (list || []).filter(fis => {
         /* "Dokuma depo" = Dokuma Depo'dan müşteriye sevk fişleri (kumaş hareketi ama ayrı tip; Kumaş süzgecinde çıkmaz) */
@@ -1133,12 +1179,12 @@ function muhasebeFisFiltreUygula(list, f) {
             if ((f.bas || f.bit) && !gun) return false;
         }
         if (q) {
-            const blob = [
+            const blob = erpAramaKatla([
                 muhasebeFisSfNo(fis), fis.fis_no, fis.musteri, fis.teslim_alan, fis.plaka, fis.sofor,
                 fis.irsaliye_no, fis.depo_grup, fis.created_by, fis.notlar,
                 muhasebeFisDepoGrupEtiket(fis.depo_grup),
                 ...(fis.kalemler || []).map(k => [k.stok_kodu, k.urun_adi, k.urun_grubu, k.kumas_cinsi, k.terbiye, k.renk, k.ebat].join(' '))
-            ].join(' ').toLowerCase();
+            ].join(' '));
             if (!blob.includes(q)) return false;
         }
         return true;
@@ -1146,7 +1192,7 @@ function muhasebeFisFiltreUygula(list, f) {
 }
 
 function muhasebeFisListeLimitSifirla() {
-    _muhasebeFisListeLimit = MUHASEBE_FIS_SAYFA_ADIM;
+    _muhasebeFisListeLimit = muhasebeFisSayfaAdim();
 }
 
 async function muhasebeFisDahaFazlaGoster() {
@@ -1154,7 +1200,7 @@ async function muhasebeFisDahaFazlaGoster() {
     if (!list) return;
     const filt = _muhasebeFisFiltre || { q:'', tip:'HEPSİ', bas:'', bit:'' };
     const filtered = muhasebeFisFiltreUygula(_muhasebeFisCache || [], filt);
-    const nextLimit = _muhasebeFisListeLimit + MUHASEBE_FIS_SAYFA_ADIM;
+    const nextLimit = _muhasebeFisListeLimit + muhasebeFisSayfaAdim();
 
     if (nextLimit <= filtered.length) {
         _muhasebeFisListeLimit = nextLimit;
@@ -1198,6 +1244,14 @@ function muhasebeFisFiltreYenile() {
     muhasebeFisListeGovdeYaz(document.getElementById('main-list'), _muhasebeFisCache || []);
 }
 
+function muhasebeFisTipSec(kod) {
+    muhasebeFisFiltreYukle({ tip: String(kod || 'HEPSİ') });
+    muhasebeFisFiltreKaydet();
+    muhasebeFisListeLimitSifirla();
+    muhasebeFisListeGovdeYaz(document.getElementById('main-list'), _muhasebeFisCache || []);
+}
+try { window.muhasebeFisTipSec = muhasebeFisTipSec; } catch (e) {}
+
 function muhasebeFisFiltreleriSifirla() {
     muhasebeFisFiltreYukle({ q:'', tip:'HEPSİ', bas:'', bit:'' });
     muhasebeFisFiltreKaydet();
@@ -1233,7 +1287,7 @@ function muhasebeFisSatirToggle(id) {
     const row = document.getElementById('mf-row-' + key);
     if (row) row.classList.toggle('is-open', acik);
     const chev = document.getElementById('mf-chev-' + key);
-    if (chev) chev.textContent = acik ? '▾' : '▸';
+    if (chev && !chev.querySelector('svg')) chev.textContent = acik ? '▾' : '▸';   /* masaüstünde simge CSS ile döner */
 }
 
 function muhasebeFisGecmisToggle() {
@@ -1626,7 +1680,7 @@ function muhasebeFisListeImza(ham) {
         f.q || '', f.tip || '', f.bas || '', f.bit || '',
         'sf' + _muhasebeFisSfSurum,                 /* kalıcı numaralar gelince liste yeniden çizilsin */
         _muhasebeFisGecmisAcik ? '1' : '0',
-        String(_muhasebeFisListeLimit || MUHASEBE_FIS_SAYFA_ADIM),
+        String(_muhasebeFisListeLimit || muhasebeFisSayfaAdim()),
         (ham || []).length,
         _muhasebeFisStokKaynak?.tamMi ? '1' : '0',
         acik,
@@ -1679,13 +1733,26 @@ function muhasebeFisListeGovdeYaz(list, ham, renderOpts) {
     if (!list) return;
     const filt = _muhasebeFisFiltre || { q:'', tip:'HEPSİ', bas:'', bit:'' };
     const filtered = muhasebeFisFiltreUygula(ham, filt);
-    const limit = Math.max(MUHASEBE_FIS_SAYFA_ADIM, parseInt(_muhasebeFisListeLimit, 10) || MUHASEBE_FIS_SAYFA_ADIM);
+    const limit = Math.max(muhasebeFisSayfaAdim(), parseInt(_muhasebeFisListeLimit, 10) || muhasebeFisSayfaAdim());
     const visible = filtered.slice(0, limit);
     const toplam = (ham || []).length;
     const esc = muhasebeFisEsc;
     const dahaFazlaVar = limit < filtered.length || !_muhasebeFisStokKaynak?.tamMi;
 
-    const filtHtml = typeof stokListeFiltreBarHtml === 'function' ? stokListeFiltreBarHtml({
+    const yeni = !window.ERP_MOBIL_LITE;
+    /* Masaüstü (04.11.2026 görsel yenileme): tip seçici sekmelere, süzgeç tek satır (alan kimlikleri aynı — mf-filtre-tip gizli kalır) */
+    const tipSay = { 'HEPSİ': 0, MAMUL: 0, KUMAS: 0, IPLIK: 0, DOKUMA: 0 };
+    if (yeni) {
+        muhasebeFisFiltreUygula(ham, { ...filt, tip: 'HEPSİ' }).forEach(fx => {
+            tipSay['HEPSİ']++;
+            const dokuma = String(fx.depo_grup || '').toUpperCase() === 'KUMAS' && muhasebeFisSadeMi(fx.kalemler);
+            const g = dokuma ? 'DOKUMA' : String(fx.depo_grup || '').toUpperCase();
+            if (Object.prototype.hasOwnProperty.call(tipSay, g)) tipSay[g]++;
+        });
+    }
+    const tipSekme = (kod, ad) => `<button type="button" class="sip-sekme${String(filt.tip || 'HEPSİ').toUpperCase() === kod ? ' on' : ''}" onclick="muhasebeFisTipSec('${kod}')">${ad}<b>${(tipSay[kod] || 0).toLocaleString('tr-TR')}</b></button>`;
+    const sekmeHtml = yeni ? `<div class="mf2-sekmeler">${tipSekme('HEPSİ', 'Tümü')}${tipSekme('MAMUL', 'Mamül')}${tipSekme('KUMAS', 'Kumaş')}${tipSekme('IPLIK', 'İplik')}${tipSekme('DOKUMA', 'Dokuma depo')}</div>` : '';
+    const filtHtml0 = typeof stokListeFiltreBarHtml === 'function' ? stokListeFiltreBarHtml({
         prefix: 'mf-filtre',
         filtre: { q: filt.q || '', tip: filt.tip || 'HEPSİ', bas: filt.bas || '', bit: filt.bit || '' },
         araPlaceholder: 'Fiş no, müşteri, teslim alan, plaka, ürün…',
@@ -1699,10 +1766,12 @@ function muhasebeFisListeGovdeYaz(list, ham, renderOpts) {
         ],
         onChangeFn: 'muhasebeFisFiltreYenile',
         onResetFn: 'muhasebeFisFiltreleriSifirla',
-        debounceKey: 'mf-filtre-ara'
+        debounceKey: 'mf-filtre-ara',
+        kompakt: yeni
     }) : '';
+    const filtHtml = yeni ? `<div class="mf2-bar">${sekmeHtml}${filtHtml0}</div>` : filtHtml0;
 
-    const ozetHtml = `<div class="mf-ozet">
+    const ozetHtml = yeni ? `<div class="mf2-ozet"><b>${filtered.length.toLocaleString('tr-TR')}</b> fiş${filtered.length !== toplam ? ` <span>· yüklü ${toplam.toLocaleString('tr-TR')}</span>` : ''}${visible.length < filtered.length ? ` <span>· ${visible.length.toLocaleString('tr-TR')} gösteriliyor</span>` : ''}</div>` : `<div class="mf-ozet">
         <span class="mf-ozet-chip"><em>Yüklü fiş</em><b>${toplam}</b></span>
         <span class="mf-ozet-chip"><em>Filtre</em><b>${filtered.length}</b></span>
         <span class="mf-ozet-chip"><em>Gösterilen</em><b>${visible.length}</b></span>
@@ -1735,19 +1804,23 @@ function muhasebeFisListeGovdeYaz(list, ham, renderOpts) {
             ? new Date(fis.created_at).toLocaleString('tr-TR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'})
             : '—';
         const tip = muhasebeFisTipEtiket(fis.depo_grup, kalemler);
+        const tipCls = yeni ? (fis.depo_grup === 'IPLIK' ? ' mf2-tip--iplik' : (tip === 'Dokuma depo' ? ' mf2-tip--dokuma' : (fis.depo_grup === 'KUMAS' ? ' mf2-tip--kumas' : ' mf2-tip--mamul'))) : '';
+        const chevHtml = yeni
+            ? (document.getElementById('sbi-asagi') ? '<svg class="svk2-ikon" aria-hidden="true"><use href="#sbi-asagi"/></svg>' : (acik ? '▾' : '▸'))
+            : (acik ? '▾' : '▸');
         return `<tr class="mf-fis-tr${acik ? ' is-open' : ''}" id="mf-row-${id}" onclick="muhasebeFisSatirToggle('${id}')" title="Detayı aç/kapat">
-            <td class="mf-fis-chev-td"><span class="mf-fis-chev" id="mf-chev-${id}">${acik ? '▾' : '▸'}</span></td>
+            <td class="mf-fis-chev-td"><span class="mf-fis-chev" id="mf-chev-${id}">${chevHtml}</span></td>
             <td class="mf-fis-kod">${muhasebeFisSfNo(fis)
                 ? `<div style="font-weight:700;letter-spacing:.2px">${esc(muhasebeFisSfNo(fis))}</div><div style="font-size:11px;opacity:.55;margin-top:1px">${esc(fis.fis_no || '')}</div>`
                 : esc(fis.fis_no || '—')}</td>
             <td class="mf-fis-tarih">${esc(tarih)}</td>
-            <td class="mf-fis-tip">${esc(tip)}</td>
+            <td class="mf-fis-tip">${yeni ? `<span class="mf2-tip${tipCls}">${esc(tip)}</span>` : esc(tip)}</td>
             <td class="mf-fis-musteri">${esc(fis.musteri || '—')}</td>
             <td class="num mf-fis-miktar">${esc(miktarYazi)}</td>
-            <td class="mf-fis-ozet">${esc(kalemOzet)}${ozetEk ? esc(ozetEk) : ''}</td>
+            ${yeni ? '' : `<td class="mf-fis-ozet">${esc(kalemOzet)}${ozetEk ? esc(ozetEk) : ''}</td>`}
         </tr>
         <tr class="mf-fis-detail${acik ? ' is-open' : ''}" id="mf-detay-${id}" style="display:${acik ? '' : 'none'}">
-            <td colspan="7">${acik ? muhasebeFisSatirDetay(fis) : ''}</td>
+            <td colspan="${yeni ? 6 : 7}">${acik ? muhasebeFisSatirDetay(fis) : ''}</td>
         </tr>`;
     };
 
@@ -1760,7 +1833,7 @@ function muhasebeFisListeGovdeYaz(list, ham, renderOpts) {
                 <th>Tip</th>
                 <th>Müşteri</th>
                 <th class="num">Miktar</th>
-                <th>Özet</th>
+                ${yeni ? '' : '<th>Özet</th>'}
             </tr></thead>
             <tbody>${visible.map(rowHtml).join('')}</tbody>
         </table></div>`
@@ -1771,13 +1844,13 @@ function muhasebeFisListeGovdeYaz(list, ham, renderOpts) {
     const dahaFazlaHtml = (visible.length && dahaFazlaVar)
         ? `<div class="mf-daha-fazla-wrap" id="mf-daha-fazla-wrap">
             <button type="button" id="mf-daha-fazla-btn" class="mf-daha-fazla-btn" onclick="muhasebeFisDahaFazlaGoster()">
-                10 fiş daha göster${limit < filtered.length ? ` (${filtered.length - limit} filtrede kaldı)` : ''}
+                ${muhasebeFisSayfaAdim()} fiş daha göster${limit < filtered.length ? ` (${filtered.length - limit} filtrede kaldı)` : ''}
             </button>
            </div>`
         : '';
 
-    const html = `<div data-mf-root="1" class="mf-ekran">
-        <div class="mf-ekran-baslik">Sevkiyat fişleri</div>
+    const html = `<div data-mf-root="1" class="mf-ekran${yeni ? ' mf2' : ''}">
+        ${yeni ? '' : '<div class="mf-ekran-baslik">Sevkiyat fişleri</div>'}
         ${filtHtml}${ozetHtml}
         ${listeHtml}${dahaFazlaHtml}
     </div>`;

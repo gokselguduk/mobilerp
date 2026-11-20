@@ -29,7 +29,7 @@ function mamulDepoAdetBakiyeMap() {
 /** Çıkış seçimi: stok kartı olan ve net bakiyesi > 0 mamül ürünler */
 function mamulDepoStoktaKartlar(q, limit) {
     const lim = Number.isFinite(limit) ? limit : 40;
-    const qLower = String(q || '').trim().toLocaleLowerCase('tr-TR');
+    const qLower = erpAramaKatla(String(q || '').trim());
     const bakMap = mamulDepoAdetBakiyeMap();
     const stokluKodlar = Object.keys(bakMap).filter(kod => (bakMap[kod] || 0) > 0);
     const kartlar = [];
@@ -61,7 +61,7 @@ function mamulDepoStoktaKartlar(q, limit) {
         if (qLower) {
             const filtered = kartlar.filter(k => {
                 const blob = [k.desen_kodu, k.stok_kodu, k.urun_adi, k.desen_adi, k.firma, k.kumas_cinsi, k.renk]
-                    .map(v => String(v || '').toLocaleLowerCase('tr-TR')).join(' ');
+                    .map(v => erpAramaKatla(String(v || ''))).join(' ');
                 return blob.includes(qLower);
             });
             filtered.sort((a, b) => (bakMap[String(b.desen_kodu || '').trim()] || 0) - (bakMap[String(a.desen_kodu || '').trim()] || 0));
@@ -312,7 +312,7 @@ function mamulDepoModSec(mod) {
         btn.classList.toggle('is-active', btn.dataset.mod === mamulDepoGirisMod);
     });
     const actBtn = document.getElementById('main-action-btn');
-    if (actBtn) actBtn.textContent = 'Toplu Kaydet';
+    if (actBtn) actBtn.textContent = (typeof appMode !== 'undefined' && appMode === 'SEVKIYAT') ? 'Sevkiyatı kaydet' : 'Toplu Kaydet';
     if (!(window._mamulTopluSatirlar || []).length) mamulTopluSatirBaslat();
     mamulTopluOzetGuncelle();
 }
@@ -423,7 +423,7 @@ function mamulTopluKartBul(kod) {
 function mamulTopluKodAra(q, limit = 60) {
     const lim = Number.isFinite(limit) ? limit : 12;
     const s = String(q || '').trim();
-    const qLower = s.toLocaleLowerCase('tr-TR');
+    const qLower = erpAramaKatla(s);
     const out = [];
     const seen = new Set();
     const push = (item) => {
@@ -441,7 +441,7 @@ function mamulTopluKodAra(q, limit = 60) {
             if (out.length >= lim) return;
             if (qLower) {
                 const blob = [r.kod, r.ad, r.urun_adi, r.stok_karti_kodu, r.siparis_sno, r.firma, r.renk, r.ebat]
-                    .map(v => String(v || '').toLocaleLowerCase('tr-TR')).join(' ');
+                    .map(v => erpAramaKatla(String(v || ''))).join(' ');
                 if (!blob.includes(qLower)) return;
             }
             push(r);
@@ -458,7 +458,7 @@ function mamulTopluKodAra(q, limit = 60) {
     (dataCache.kumas_kutuphanesi || []).filter(x =>
         x.desen_kodu && !String(x.desen_kodu).startsWith('NU') && kumasKutuphanesiKartiMamulMu(x) &&
         [x.desen_kodu, x.urun_adi, x.desen_adi, x.firma, x.kumas_cinsi, x.renk]
-            .some(v => String(v || '').toLocaleLowerCase('tr-TR').includes(qLower))
+            .some(v => erpAramaKatla(String(v || '')).includes(qLower))
     ).slice(0, lim).forEach(push);
     return out;
 }
@@ -908,6 +908,9 @@ function mamulTopluOzetGuncelle() {
     if (oz) oz.innerHTML = `<span><strong>${satir}</strong> geçerli satır · <strong>${adet}</strong> toplam adet</span>${hata ? `<span style="color:var(--rose-c)">${hata} satırda hata</span>` : ''}`;
     const prev = document.getElementById('mamul-toplu-preview-ozet');
     if (prev) prev.textContent = `${satir} ürün · ${adet} adet`;
+    if (typeof sevkiyatFormAltOzetYaz === 'function') {
+        sevkiyatFormAltOzetYaz(`<b>${satir}</b> ürün · <b>${adet.toLocaleString('tr-TR')}</b> adet${hata ? ` · <span class="form-alt-hata">${hata} satırda hata</span>` : ''}`);
+    }
 }
 
 function mamulTopluPayloadOlustur() {
@@ -1504,8 +1507,8 @@ window.mamulStokHamGruplariOlustur = mamulStokHamGruplariOlustur;
 function mamulStokListeMetinEslesir(g, s) {
     const arama = typeof mamulDepoStokAramaMetni === 'function'
         ? mamulDepoStokAramaMetni(g.stok_kodu, g._detay, g.kumas_cinsi + g.marka)
-        : (g.stok_kodu + g.kumas_cinsi + g.marka).toLowerCase();
-    return !s || arama.includes(s);
+        : erpAramaKatla((g.stok_kodu + g.kumas_cinsi + g.marka));
+    return !s || arama.includes(erpAramaKatla(s));
 }
 
 function mamulStokListeFiltreliGruplar(hamGrps, s, filtre, ekFiltre) {
@@ -1659,7 +1662,7 @@ function mamulStokListeEkranHtml(grps, ozet, opts) {
     const filtreObj = opts.filtreObj || ozet.filtreObj || (typeof mamulStokListeFiltre !== 'undefined' ? mamulStokListeFiltre : { q: '', tip: 'HEPSİ', bas: '', bit: '' });
     const filtreBar = typeof stokListeFiltreBarHtml === 'function'
         ? stokListeFiltreBarHtml({
-            prefix: 'mamul-stok-f',
+            prefix: 'mamul-stok-f', kompakt: !window.ERP_MOBIL_LITE,
             filtre: filtreObj,
             araPlaceholder: 'Ürün, stok kodu, renk, ebat, müşteri…',
             onChangeFn: 'mamulStokListeFiltreYenile',
