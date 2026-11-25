@@ -1120,74 +1120,22 @@ function sayimArsivBirlestir(a, b) {
     return Array.from(map.values()).sort((x, y) => String(y.tarih || '').localeCompare(String(x.tarih || '')));
 }
 
-/* Yapı geçişi M3 (17.10.2026, plan bölüm M3; SQL supabase/yapi-adim/9-sayim-yazma): anahtar 'stok_sayim'
-   - ESKI / KARSILASTIR: rapor eskisi gibi siparis_akis'e (STOK_SAYIM_RAPOR); KARSILASTIR'da arşiv iki yerden okunur,
-     eski yerde olup yeni tabloda (stok_sayim) olmayan rapor fark defterine düşer.
-   - YENI: rapor tek yazma kapısından (erp_sayim_yaz: kişi oturumdan, yetki veritabanında, aynı rapor tek kayıt);
-     arşiv stok_sayim'dan. Fonksiyon kurulu değilse eski yazıma düşer (rapor kaybolmaz).
-   Fark hareketleri (kumas_stok / iplik_stok) her durumda eskisi gibi (M5'e kalır). */
-function sayimYapiDurum() {
-    return typeof yapiModulDurum === 'function' ? yapiModulDurum('stok_sayim') : 'ESKI';
-}
-
+/* Yapı geçişi M3 — KALICI (20.11.2026; SQL supabase/yapi-adim/9-sayim-yazma): sayım raporu YALNIZ tek yazma kapısından (erp_sayim_yaz:
+   kişi oturumdan, yetki veritabanında, aynı rapor tek kayıt; kapı geçiş için eski satırı da yazar), arşiv YALNIZ stok_sayim'dan. Eski yol
+   (siparis_akis STOK_SAYIM_RAPOR'a doğrudan yazım / oradan okuma) ve karşılaştırma 20.11'de silindi. Kapı yoksa rapor sunucuya yazılmaz
+   (bu bilgisayarın arşivinde kalır, sonraki açılışta yeniden denenir). Fark hareketleri (kumas_stok / iplik_stok) M5'e kalır. */
 async function sayimArsivSunucuyaYaz(rapor) {
     const client = sayimSb();
-    if (!client || !rapor?.id) return false;
-    if (sayimYapiDurum() === 'YENI' && typeof yapiRpc === 'function') {
-        const r = await yapiRpc('erp_sayim_yaz', { p_rapor: rapor }, ['siparis_akis']);
-        if (r && r.ok) return true;
-        if (!r || r.err !== 'kurulu_degil') {
-            console.warn('sayım rapor (yazma kapısı):', r && r.err, (r && r.mesaj) || '');
-            if (r && (r.err === 'yetki' || r.err === 'cakisma') && typeof erpToast === 'function') {
-                erpToast(r.err === 'yetki' ? 'Sayım raporu sunucuya yazılamadı: stok sayım yetkiniz yok.'
-                    : `Sayım raporu sunucuya yazılamadı: ${rapor.id} numarasında başka bir rapor var.`, 'error', 8000);
-            }
-            return false;
-        }
+    if (!client || !rapor?.id || typeof yapiRpc !== 'function') return false;
+    const r = await yapiRpc('erp_sayim_yaz', { p_rapor: rapor }, ['siparis_akis']);
+    if (r && r.ok) return true;
+    console.warn('sayım rapor (yazma kapısı):', r && r.err, (r && r.mesaj) || '');
+    if (r && (r.err === 'yetki' || r.err === 'cakisma' || r.err === 'kurulu_degil') && typeof erpToast === 'function') {
+        erpToast(r.err === 'yetki' ? 'Sayım raporu sunucuya yazılamadı: stok sayım yetkiniz yok.'
+            : r.err === 'kurulu_degil' ? 'Sayım raporu sunucuya yazılamadı: sayım kapısı veritabanında bulunamadı (rapor bu bilgisayarda duruyor).'
+            : `Sayım raporu sunucuya yazılamadı: ${rapor.id} numarasında başka bir rapor var.`, 'error', 8000);
     }
-    const row = {
-        siparis_id: 0,
-        islem: SAYIM_AKIS_ISLEM,
-        kalem_ad: String(rapor.id),
-        miktar: Number(rapor.fark_adet) || 0,
-        notlar: JSON.stringify(rapor)
-    };
-    try {
-        let ins = await client.from('siparis_akis').insert([row]);
-        if (ins.error && /siparis_id/i.test(String(ins.error.message || ''))) {
-            const r2 = { siparis_id: 0, ...row };
-            delete r2.siparis_id;
-            ins = await client.from('siparis_akis').insert([r2]);
-        }
-        if (ins.error) {
-            console.warn('sayım rapor sunucu:', ins.error.message);
-            return false;
-        }
-        return true;
-    } catch (e) {
-        console.warn('sayım rapor sunucu:', e?.message || e);
-        return false;
-    }
-}
-
-/** M3 KARSILASTIR: eski yerden okunan raporlar yeni tabloda (stok_sayim) var mı, satır sayısı aynı mı. Tutmazsa fark
-    defterine: anahtar 'stok_sayim|<rapor no>', eski = eski yerdeki satır sayısı, yeni = yeni tablodaki (yoksa 0).
-    Ekrana dokunmaz; okuma başarısızsa sessizce geçer. */
-async function sayimArsivKarsilastir(client, eskiler) {
-    if (typeof yapiFarkBildir !== 'function' || !eskiler || !eskiler.length) return;
-    try {
-        const nolar = eskiler.map(r => String(r.id || '')).filter(Boolean);
-        const res = await client.from('stok_sayim').select('rapor_no,satir_sayisi').in('rapor_no', nolar);
-        if (res.error) return;
-        const yeni = new Map((res.data || []).map(r => [String(r.rapor_no), Number(r.satir_sayisi) || 0]));
-        eskiler.forEach(r => {
-            const no = String(r.id || '');
-            if (!no) return;
-            const e = Array.isArray(r.satirlar) ? r.satirlar.length : 0;
-            yapiFarkBildir('stok_sayim', 'stok_sayim|' + no, e, yeni.has(no) ? yeni.get(no) : 0,
-                { ayrinti: { tip: r.tip || null, yeni_tabloda: yeni.has(no) } });
-        });
-    } catch (e) {}
+    return false;
 }
 
 async function sayimArsivSunucudanCek(opts = {}) {
@@ -1200,42 +1148,19 @@ async function sayimArsivSunucudanCek(opts = {}) {
     }
     _sayimArsivCekiliyor = true;
     try {
-        const durum = sayimYapiDurum();
         const sure = (q, ad) => (typeof erpWithTimeout === 'function' ? erpWithTimeout(q, ad, 18000) : q);
-        let sunucu;
-        if (durum === 'YENI') {
-            /* yeni tablo: raporun tam hâli veri'de, kişi oturumdan yazılmış */
-            const res = await sure(client.from('stok_sayim').select('rapor_no,veri,kayit_tarihi,kisi')
-                .order('kayit_tarihi', { ascending: false }).limit(SAYIM_ARSIV_MAX), 'sayim-arsiv');
-            if (res.error) throw res.error;
-            sunucu = (res.data || []).map(row => {
-                const j = row.veri && typeof row.veri === 'object' ? { ...row.veri } : null;
-                if (!j) return null;
-                if (!j.id) j.id = row.rapor_no;
-                if (!j.tarih) j.tarih = row.kayit_tarihi;
-                if (row.kisi) j.kullanici = row.kisi;
-                return j;
-            }).filter(Boolean);
-        } else {
-            const res = await sure(client.from('siparis_akis')
-                .select('kalem_ad,notlar,created_at,miktar')
-                .eq('islem', SAYIM_AKIS_ISLEM)
-                .order('created_at', { ascending: false })
-                .limit(SAYIM_ARSIV_MAX), 'sayim-arsiv');
-            if (res.error) throw res.error;
-            sunucu = (res.data || []).map(row => {
-                try {
-                    const j = JSON.parse(row.notlar || '');
-                    if (!j || typeof j !== 'object') return null;
-                    if (!j.id) j.id = row.kalem_ad;
-                    if (!j.tarih) j.tarih = row.created_at;
-                    return j;
-                } catch (e) {
-                    return null;
-                }
-            }).filter(Boolean);
-            if (durum === 'KARSILASTIR') await sayimArsivKarsilastir(client, sunucu);
-        }
+        /* yeni tablo: raporun tam hâli veri'de, kişi oturumdan yazılmış */
+        const res = await sure(client.from('stok_sayim').select('rapor_no,veri,kayit_tarihi,kisi')
+            .order('kayit_tarihi', { ascending: false }).limit(SAYIM_ARSIV_MAX), 'sayim-arsiv');
+        if (res.error) throw res.error;
+        const sunucu = (res.data || []).map(row => {
+            const j = row.veri && typeof row.veri === 'object' ? { ...row.veri } : null;
+            if (!j) return null;
+            if (!j.id) j.id = row.rapor_no;
+            if (!j.tarih) j.tarih = row.kayit_tarihi;
+            if (row.kisi) j.kullanici = row.kisi;
+            return j;
+        }).filter(Boolean);
         const birlesik = sayimArsivBirlestir(yerel, sunucu).slice(0, SAYIM_ARSIV_MAX);
         sayimArsivYaz(birlesik);
         const sunucuIds = new Set(sunucu.map(r => String(r.id)));
@@ -1569,19 +1494,25 @@ async function sayimHareketleriYaz(table, payloads, onIlerleme) {
         let insertPayload = chunk.map(x => ({ ...x }));
         /* M5b karşılaştırma: sayım düzeltmesi kapıya deneme (yalnız kumaş / mamül deposu, anahtar 'depo' KARSILASTIR; yazım değişmez) */
         if (table === 'kumas_stok') { try { if (typeof yapiDepoDeneBekle === 'function') await yapiDepoDeneBekle('STOK_SAYIM', insertPayload); } catch (e) {} }
-        /* M8b karşılaştırma: iplik sayım düzeltmesi kapıya deneme (yalnız anahtar 'iplik' KARSILASTIR; yazım değişmez) */
-        if (table === 'iplik_stok') { try { if (typeof yapiIplikDeneBekle === 'function') await yapiIplikDeneBekle('STOK_SAYIM', yapiIplikEkle(insertPayload)); } catch (e) {} }
         const triedCols = new Set();
         let ok = false;
-        /* M8c: anahtar 'iplik' YENI'de iplik sayım hareketleri tek iplik kapısından (parça tek işlemde; kişi oturumdan) */
-        if (table === 'iplik_stok' && typeof yapiIplikYeniMi === 'function' && yapiIplikYeniMi()) {
+        /* M8 (kalıcı): iplik sayım hareketleri YALNIZ iplik kapısından (parça tek işlemde; kişi oturumdan) */
+        if (table === 'iplik_stok') {
             const k = await yapiIplikYaz('STOK_SAYIM', yapiIplikEkle(insertPayload));
             if (k.ok) {
                 const { data: geri } = await sb.from(table).select('id,stok_kodu,created_at,notlar').in('id', k.idler);
                 inserted.push(...(geri || []));
                 sayimCacheHareketEkle(table, chunk, geri || []);
                 ok = true;
-            } else if (!k.kapiYok) throw new Error(k.iptal ? 'Sayım hareketleri yazılmadı (vazgeçildi)' : k.hata);
+            } else throw new Error(k.iptal ? 'Sayım hareketleri yazılmadı (vazgeçildi)' : k.hata);
+        }
+        /* M5 (anahtar depo YENI): kumaş / mamül sayım düzeltmesi kapıdan (parça tek işlemde) */
+        if (table === 'kumas_stok' && (typeof yapiDepoYeniMi === 'function' && yapiDepoYeniMi())) {
+            const k = await yapiDepoEkle('STOK_SAYIM', insertPayload);
+            if (k.error) throw new Error(k.error.message);
+            inserted.push(...(k.data || []));
+            sayimCacheHareketEkle(table, chunk, k.data || []);
+            ok = true;
         }
         for (let deneme = 0; deneme < 12 && !ok; deneme++) {
             /* Geri okunan kolonlar iki tabloda da bulunmalı: iplik_stok'ta miktar_mt yok ve

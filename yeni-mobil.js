@@ -2520,7 +2520,7 @@
     /* ── YAZMA KAPISI (22.10.2026; eski mobildeki kapının aynı kuralları — assets/mobil/mobil-app.js mobilSaltOkunurKapisiKur) ──
        Mobil SALT OKUNUR. Engel ekranda değil burada: her ekran, düğme ve arka plan işi bu bağlantıdan geçer. İzinli olanlar:
        • stok sayımı — Stok sayım ekranındayken sayımın kendi fark hareketi ([SAYIM] notu, GİRİŞ/ÇIKIŞ, tablonun sayım kaynağı),
-         sayım raporu (siparis_akis STOK_SAYIM_RAPOR) ve raporun yeni yazma kapısı erp_sayim_yaz
+         ve sayım raporunun yazma kapısı erp_sayim_yaz (rapor siparis_akis’e doğrudan yazılmaz — 20.11 M3 kalıcı)
        • siparişe fotoğraf — SIPARIS_FOTO_EKLE yetkisi + çekirdekteki yazıcı o an çalışıyor + yalnız fotoğraf / geçmiş alanları
        • stok kartı fotoğrafı — KART_FOTO_EKLE yetkisi + yazıcı çalışıyor + yalnız fotoğraf / geçmiş alanları
        • ürün ağacı — yönetici + Ürün ağacı / Teknik föy ekranı: KD_URUN_AGACI kabı, siparişin üretim yeri, değişiklik izi (kaynak URUN_AGACI)
@@ -2528,7 +2528,7 @@
        Silme, sipariş / kart bilgisi, depo, üretim girişi hiçbir yoldan geçmez. */
     const YK_OKUMA_RPC = /^(erp_login|erp_logout|erp_session_[a-z_]+|erp_admin_users_list|erp_oturum_gunluk_oku|erp_islem_izi_oku|erp_fiyat_(durum|oku|gecmis|yetkililer)|erp_fason_fiyat_(durum|oku|gecmis|yetkililer)|erp_fason_hesap_oku)$/;
     const YK_IZLEME_RPC = /^erp_yapi_(cihaz_bildir|fark_yaz)$/;
-    const YK_SAYIM_KAYNAK = { iplik_stok: ['DEPO_HAREKET_IPLIK'], kumas_stok: ['DEPO_HAREKET_MAMUL_DEPO', 'DEPO_HAREKET_KUMAS'] };
+    const YK_SAYIM_KAYNAK = { kumas_stok: ['DEPO_HAREKET_MAMUL_DEPO', 'DEPO_HAREKET_KUMAS'] };   /* iplik sayımı yalnız erp_iplik_yaz (M8 kalıcı, 20.11.2026) */
     const YK_FOTO_ALAN = ['siparis_fotograflar', 'islem_gecmisi', 'updated_by', 'updated_at'];
     const YK_KART_FOTO_ALAN = ['fotograf', 'fotograf_url', 'islem_gecmisi', 'updated_by', 'updated_at'];
     const ykYetki = (kod) => typeof erpUserCan === 'function' && erpUserCan(kod);
@@ -2540,7 +2540,6 @@
         const satirlar = Array.isArray(p) ? p : [p];
         const nesne = satirlar.length > 0 && satirlar.every(r => r && typeof r === 'object');
         if (D.ekran === 'STOK_SAYIM' && (yontem === 'insert' || yontem === 'upsert') && nesne) {
-            if (tablo === 'siparis_akis' && satirlar.every(r => r.islem === 'STOK_SAYIM_RAPOR')) return true;
             if (YK_SAYIM_KAYNAK[tablo] && satirlar.every(r => String(r.notlar || '').startsWith('[SAYIM]') && (r.islem_turu === 'GİRİŞ' || r.islem_turu === 'ÇIKIŞ')
                 && YK_SAYIM_KAYNAK[tablo].includes(r.kaynak_birim))) return true;
         }
@@ -2583,6 +2582,8 @@
             || /^erp_bildirim_(bekleyen|goruldu|onayla)$/.test(String(ad))
             /* M8c (28.10.2026): anahtar 'iplik' YENI'de iplik sayım hareketleri tek iplik kapısından — yalnız sayım ekranında, yalnız sayım işi */
             || (String(ad) === 'erp_iplik_yaz' && D.ekran === 'STOK_SAYIM' && rest[0] && rest[0].p_istek && rest[0].p_istek.ekran === 'STOK_SAYIM')
+            /* M5 (20.11.2026): anahtar 'depo' YENI'de kumaş / mamül sayım düzeltmesi depo ekleme kapısından — yalnız sayım ekranında, yalnız sayım işi */
+            || (String(ad) === 'erp_stok_hareket_yaz' && D.ekran === 'STOK_SAYIM' && rest[0] && rest[0].p_istek && rest[0].p_istek.ekran === 'STOK_SAYIM')
             /* M7c (30.10.2026): anahtar 'recete' YENI'de ürün ağacı kabı tek kapıdan — bugünkü kural (yalnız yönetici, Ürün Ağacı ekranı), yalnız 'yaz' (sıfırlama yok) */
             || (String(ad) === 'erp_recete_yaz' && ykUaAcik() && rest[0] && rest[0].p_istek && rest[0].p_istek.tur === 'yaz')
             /* M9b (31.10.2026): kart düzenleme kilidi yalnız SORULUR ('bak' — fotoğraftan önce, yalnız okur); fotoğraf kapısı yalnız fotoğraf

@@ -8998,7 +8998,8 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             const triedCols = new Set();
             let hareketIds = [];
             while (true) {
-                const ins = await sb.from('kumas_stok').insert(insertPayload).select('id');
+                /* M5 (anahtar depo YENI): satırlar kapıdan */
+                const ins = (typeof yapiDepoYeniMi === 'function' && yapiDepoYeniMi()) ? await yapiDepoEkle('KUMAS', insertPayload) : await sb.from('kumas_stok').insert(insertPayload).select('id');
                 if (!ins.error) {
                     hareketIds = (ins.data || []).map(r => r.id).filter(Boolean);
                     /* Yerel cache — stok kartı / depo listesi aynı bakiyeyi görsün */
@@ -9217,6 +9218,9 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
     window.kumasStokGrupOzeti = kumasStokGrupOzeti;
 
     function kumasStokListeMetinEslesir(g, s) {
+        /* Arama boşsa her grup eşleşir — arama metni (kart arama + teknik ayrıntı + harf katlama) hiç kurulmaz.
+           Sonuç aynı; Anasayfa / Kumaş Stoğu çiziminde ~125 ms (140 grup) boşa gidiyordu (20.11.2026 ölçüm). */
+        if (!s) return true;
         const tek = typeof kumasKartTeknikDetay === 'function'
             ? kumasKartTeknikDetay((typeof kumasKutuphanesiKartBul === 'function' ? kumasKutuphanesiKartBul(g?.stok_kodu) : null) || g)
             : {};
@@ -9974,8 +9978,8 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         const triedCols = new Set();
         let hareketIds = [];
         while (true) {
-            /* Yalnız id seç — fazla kolon select hatası insert'i düşürmesin */
-            const ins = await sb.from('kumas_stok').insert(insertPayload).select('id');
+            /* Yalnız id seç — fazla kolon select hatası insert'i düşürmesin. M5 (anahtar depo YENI): satırlar kapıdan */
+            const ins = (typeof yapiDepoYeniMi === 'function' && yapiDepoYeniMi()) ? await yapiDepoEkle('KART', insertPayload) : await sb.from('kumas_stok').insert(insertPayload).select('id');
             if (!ins.error) {
                 hareketIds = (ins.data || []).map(r => r.id).filter(Boolean);
                 if (!Array.isArray(dataCache.kumas_stok)) dataCache.kumas_stok = [];

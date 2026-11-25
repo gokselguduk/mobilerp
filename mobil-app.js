@@ -171,7 +171,7 @@ function erpInitSupabaseClient() {
  * 24.09.2026 ikinci istisna: SIPARIS_FOTO_EKLE yetkilisi siparişe açıklamalı fotoğraf
  * ekleyebilir (bkz. mobilFotoYazmasiMi) — sipariş bilgisi yine değiştirilemez.
  */
-const MOBIL_SAYIM_TABLOLARI = ['iplik_stok', 'kumas_stok', 'siparis_akis'];
+const MOBIL_SAYIM_TABLOLARI = ['kumas_stok'];   /* 20.11.2026: iplik sayımı yalnız erp_iplik_yaz, sayım raporu yalnız erp_sayim_yaz (M8 / M3 kalıcı) */
 const MOBIL_OKUMA_RPC = /^(erp_login|erp_session_me|erp_logout|erp_session_[a-z_]*|erp_admin_users_list|erp_islem_izi_oku)$/;
 const MOBIL_SAYIM_RPC = /^erp_sayim_yaz$/;
 const MOBIL_IZLEME_RPC = /^erp_yapi_(cihaz_bildir|fark_yaz)$/;
@@ -263,7 +263,6 @@ function mobilUrunAgaciYazmasiMi(tablo, yontem, payload) {
 /* Stok tablosuna yalnız sayımın kendi fark hareketi (stok-sayim.js sayimHareketPayload): [SAYIM] notu,
    GİRİŞ/ÇIKIŞ ve o tablonun sayım kaynağı. Sayım ekranındayken başka bir stok yazması geçmez. */
 const MOBIL_SAYIM_KAYNAKLARI = {
-    iplik_stok: ['DEPO_HAREKET_IPLIK'],
     kumas_stok: ['DEPO_HAREKET_MAMUL_DEPO', 'DEPO_HAREKET_KUMAS']
 };
 function mobilSayimYazmasiMi(tablo, payload) {
@@ -271,7 +270,7 @@ function mobilSayimYazmasiMi(tablo, payload) {
     if (!MOBIL_SAYIM_TABLOLARI.includes(tablo)) return false;
     const satirlar = Array.isArray(payload) ? payload : [payload];
     if (!satirlar.length || !satirlar.every(r => r && typeof r === 'object')) return false;
-    if (tablo === 'siparis_akis') return satirlar.every(r => r.islem === 'STOK_SAYIM_RAPOR');
+    if (tablo === 'siparis_akis') return false;   /* 20.11.2026: sayım raporu yalnız erp_sayim_yaz kapısından (M3 kalıcı) */
     return satirlar.every(r => String(r.notlar || '').startsWith('[SAYIM]')
         && (r.islem_turu === 'GİRİŞ' || r.islem_turu === 'ÇIKIŞ')
         && MOBIL_SAYIM_KAYNAKLARI[tablo].includes(r.kaynak_birim));
@@ -752,6 +751,9 @@ function mobilSaltOkunurKapisiKur(client) {
         || /^erp_bildirim_(bekleyen|goruldu|onayla)$/.test(String(ad || ''))
         /* M8c (28.10.2026): anahtar 'iplik' YENI'de iplik sayım hareketleri tek iplik kapısından — yalnız sayım ekranında, yalnız sayım işi */
         || (String(ad || '') === 'erp_iplik_yaz' && typeof appMode !== 'undefined' && appMode === 'STOK_SAYIM'
+            && rest[0] && rest[0].p_istek && rest[0].p_istek.ekran === 'STOK_SAYIM')
+        /* M5 (20.11.2026): anahtar 'depo' YENI'de kumaş / mamül sayım düzeltmesi depo ekleme kapısından — yalnız sayım ekranında, yalnız sayım işi */
+        || (String(ad || '') === 'erp_stok_hareket_yaz' && typeof appMode !== 'undefined' && appMode === 'STOK_SAYIM'
             && rest[0] && rest[0].p_istek && rest[0].p_istek.ekran === 'STOK_SAYIM')
         /* M7c (30.10.2026): anahtar 'recete' YENI'de ürün ağacı kabı tek kapıdan — bugünkü kural (yalnız yönetici, Ürün Ağacı ekranı), yalnız 'yaz' */
         || (String(ad || '') === 'erp_recete_yaz' && typeof appMode !== 'undefined' && appMode === 'URUN_AGACI' && typeof erpIsAdmin === 'function'

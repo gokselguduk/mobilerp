@@ -1097,7 +1097,8 @@ async function mamulTopluKaydet() {
         const triedCols = new Set();
         let hareketIds = [];
         while (true) {
-            const ins = await sb.from('kumas_stok').insert(insertPayload).select('id');
+            /* M5 (anahtar depo YENI): satırlar kapıdan — serbest çıkışta bakiye sınırı da veritabanında */
+            const ins = (typeof yapiDepoYeniMi === 'function' && yapiDepoYeniMi()) ? await yapiDepoEkle('MAMUL_DEPO', insertPayload) : await sb.from('kumas_stok').insert(insertPayload).select('id');
             if (!ins.error) {
                 hareketIds = (ins.data || []).map(r => r.id).filter(Boolean);
                 break;
@@ -1489,12 +1490,22 @@ function mamulStokHamGruplariOlustur(mamulData) {
         if (!g.kumas_cinsi || g.kumas_cinsi === '—') g.kumas_cinsi = x.kumas_cinsi || g.kumas_cinsi;
         if (!g.marka || g.marka === '—') g.marka = x.marka || g.marka;
     });
+    /* Kart grup başına BİR kez aranır (20.11.2026): depoMamulStokKartiDogrula da önce aynı tam eşleşmeye, sonra mamulKartBul'a
+       bakar — aynı kartı bulur; ikinci arama 155 kodda ~40 ms idi. Geçerlilik kuralı aynı: kart var + mamül kartı. */
+    const kartlar = new Map();
     Object.values(mGrpMap).forEach(g => {
         const kart = typeof mamulKartBul === 'function' ? mamulKartBul(g.stok_kodu) : null;
+        kartlar.set(g, kart);
         g._detay = typeof mamulTopluUrunDetayOlustur === 'function' ? mamulTopluUrunDetayOlustur(kart) : null;
     });
+    const kartGecerli = (g) => {
+        if (typeof depoMamulStokKartiDogrula !== 'function') return true;
+        if (typeof mamulKartBul !== 'function') return depoMamulStokKartiDogrula(g.stok_kodu) === null;
+        const kart = kartlar.get(g);
+        return !!kart && kumasKutuphanesiKartiMamulMu(kart);
+    };
     return Object.values(mGrpMap)
-        .filter(g => typeof depoMamulStokKartiDogrula === 'function' ? depoMamulStokKartiDogrula(g.stok_kodu) === null : true)
+        .filter(kartGecerli)
         .filter(g => {
             if (typeof depoHareketFormGrubu === 'function' && depoHareketFormGrubu() === 'MAMUL_DEPO'
                 && typeof movementType !== 'undefined' && movementType === 'ÇIKIŞ' && g.net_ad <= 0) return false;
@@ -1505,6 +1516,7 @@ function mamulStokHamGruplariOlustur(mamulData) {
 window.mamulStokHamGruplariOlustur = mamulStokHamGruplariOlustur;
 
 function mamulStokListeMetinEslesir(g, s) {
+    if (!s) return true;   /* arama boş: her grup eşleşir, arama metni kurulmaz (sonuç aynı) */
     const arama = typeof mamulDepoStokAramaMetni === 'function'
         ? mamulDepoStokAramaMetni(g.stok_kodu, g._detay, g.kumas_cinsi + g.marka)
         : erpAramaKatla((g.stok_kodu + g.kumas_cinsi + g.marka));
