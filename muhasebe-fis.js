@@ -631,8 +631,8 @@ function muhasebeFisDokumaDepoKalem(p, taban) {
     }
     if (grup.toUpperCase() === 'MAMUL') grup = '';
     if (birim !== 'ADET' && birim !== 'MT' && birim !== 'KG') birim = adet > 0 ? 'ADET' : (kg > 1e-9 && !(mt > 1e-9) ? 'KG' : 'MT');
-    /* Boyahane teslimi (E2): fişte "Boyahaneye teslim · <ürün>" — müşteri sevki gibi okunmasın */
-    if (muhasebeFisBoyaSatiriMi(p)) ad = 'Boyahaneye teslim · ' + (ad || kod || '—');
+    /* Boyahane teslimi (E2): fişte "Boyahaneye teslim · <ürün>" — müşteri sevki gibi okunmasın. E3b: Simteks depodan tamir ([BOYA_TAMIR]) "Tamire · <kumaş>" (renk ayrı sütunda) */
+    if (muhasebeFisBoyaSatiriMi(p)) ad = (/\[BOYA_TAMIR\]/i.test(String(p?.notlar || '')) ? 'Tamire · ' : 'Boyahaneye teslim · ') + (ad || kod || '—');
     return {
         depo_grup: 'KUMAS',
         dokuma_depo: true,
@@ -819,11 +819,14 @@ function muhasebeFisKalemFromPayload(p, depoGrup) {
     let kart = muhasebeFisKartBul(kod);
 
     if (grup === 'IPLIK') {
+        /* Boyahane teslimi / tamiri (E4, [BOYA_GRUP:…] — ORTAK kural; kumaşta Genel Depo kalıbı): fişte "Boyahaneye teslim · <iplik>" ([BOYA_TAMIR] → "Tamire · <iplik>");
+           Müşterinin boyahanesine giden iplik ([SEVK_YER:BOYAHANE][BOYAHANE_TESLIM:MUSTERI], [BOYA_GRUP:] yok) NORMAL dış çıkış fişi */
+        const boyaOn = muhasebeFisBoyaSatiriMi(p) ? (/\[BOYA_TAMIR\]/i.test(String(p?.notlar || '')) ? 'Tamire · ' : 'Boyahaneye teslim · ') : '';
         return {
             depo_grup: 'IPLIK',
             siparis_no: siparisNo,
             stok_kodu: kod,
-            urun_adi: String(p?.iplik_no || p?.urun_adi || p?.cins || kod).trim(),
+            urun_adi: boyaOn + String(p?.iplik_no || p?.urun_adi || p?.cins || kod).trim(),
             urun_grubu: String(p?.marka || '').trim(),
             kumas_cinsi: String(p?.cins || '').trim(),
             terbiye: '',

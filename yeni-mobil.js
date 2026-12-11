@@ -722,7 +722,7 @@
             const sevk = !r._kdOnly && g.sevkSet.has(String(r.id));
             return `${baslik}<div class="sip-kart" style="flex-direction:row;align-items:center;gap:10px">
                 <span class="satir-orta"><span style="font-weight:600" class="tek-satir">${esc(r.kumas_cinsi || r.stok_kodu || '—')}</span>
-                <span class="alt tek-satir">${esc([g.kayitSnoAl(r), r.renk, r.urun_ebat].filter(Boolean).join(' · '))}</span></span>
+                <span class="alt tek-satir">${esc([g.kayitSnoAl(r), r.renk, r.urun_ebat].filter(Boolean).join(' · '))}</span>${r.boya ? `<span class="alt" style="color:#6927DA">${esc(dokumaDepoBoyaliEtiketMetni(r))}</span>` : ''}</span>
                 <span style="display:flex;flex-direction:column;align-items:flex-end;flex:none;gap:2px"><span style="font-weight:700;font-size:13px">${esc(miktar)}</span>
                 <span class="hap" style="background:${sevk ? '#E8F1FD' : '#E7F6EC'};color:${sevk ? '#175CD3' : '#067647'}">${sevk ? 'Sevk edildi' : 'Depoda'}</span></span></div>`;
         }).join('');
@@ -731,7 +731,7 @@
         const sevkHtml = sevkler.slice(0, 40).map(r => {
             const hedef = String(depoSevkYerOku(r.notlar) || '').toUpperCase();
             return `<div class="satir"><span class="satir-orta"><span class="ust tek-satir">${esc(r.siparis_sno || r.lot_no || '—')} · ${esc(r.kumas_cinsi || r.stok_kodu || '—')}</span>
-                <span class="alt tek-satir">${esc([hedefAd[hedef] || hedef, r.updated_by].filter(Boolean).join(' · '))}</span></span>
+                <span class="alt tek-satir">${esc([dokumaDepoBoyaliHedefMetni(r) || hedefAd[hedef] || hedef, r.updated_by].filter(Boolean).join(' · '))}</span></span>
                 <span style="display:flex;flex-direction:column;align-items:flex-end;flex:none"><span style="font-weight:600;font-size:13px">${esc(muhasebeFisKalemMiktarYazi({ mt: r.miktar_mt, kg: r.miktar_kg, adet: r.cuval_sayisi, dokuma_depo: true }))}</span><span class="soluk">${esc(tarihSaat(r.created_at))}</span></span></div>`;
         }).join('');
         return `${ozetHtml}<div class="kartlar">${satirlar || '<div class="sip-kart"><div class="bos">Bu süzgeçte satır yok.</div></div>'}${dahaDugme(g.rows.length)}</div>
@@ -1186,7 +1186,8 @@
             const gelen = [g.gelenAd ? `${sayi(g.gelenAd)} ad` : '', g.gelenMt ? `${sayi(g.gelenMt, 1)} m` : '', g.gelenKg ? `${sayi(g.gelenKg, 1)} kg` : ''].filter(Boolean).join(' · ');
             const kesilen = g.kesilenAd ? `${sayi(g.kesilenAd)} ad${g.metreMi && g.kesilenMt ? ` ≈ ${sayi(g.kesilenMt, 1)} m` : ''}` : '—';
             const kalan = g.metreMi ? `${sayi(g.kalanMt, 1)} m` : `${sayi(g.kalanAd)} ad`;
-            return `<div class="sip-kart"><span class="sip-ust"><span class="satir-orta"><span class="sip-no">${esc(n.sno)} · ${esc(n.urun)}</span><span class="alt tek-satir">${esc([n.firma, n.renk, n.ebat].filter(Boolean).join(' · '))}</span></span>
+            const partiYazi = ortakKesimOnuParti(g);   /* boyalı sevk varsa "🎨 FIRMA · parti P-12" (E3b G1) */
+            return `<div class="sip-kart"><span class="sip-ust"><span class="satir-orta"><span class="sip-no">${esc(n.sno)} · ${esc(n.urun)}</span><span class="alt tek-satir">${esc([n.firma, n.renk, n.ebat].filter(Boolean).join(' · '))}</span>${partiYazi ? `<span class="alt" style="color:#6927DA">${esc(partiYazi)}</span>` : ''}</span>
                 <span class="hap" style="background:#F2EEFF;color:#6927DA">${esc(kalan)}</span></span>
                 <span class="sip-alt"><span class="soluk">gelen ${esc(gelen || '—')} · kesilen ${esc(kesilen)}</span>
                 <span style="color:${gun == null ? '#667085' : gun >= 7 ? '#B42318' : gun >= 3 ? '#B54708' : '#667085'};font-weight:600">${gun == null ? '' : gun + ' gündür'}</span></span></div>`;

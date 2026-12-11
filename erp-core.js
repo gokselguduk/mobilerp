@@ -2978,6 +2978,8 @@ function mamulHareketMiktarMetni(h, mamulCtx) {
     const kg = Math.abs(parseFloat(h?.miktar_kg) || 0);
     const mt = Math.abs(parseFloat(h?.miktar_mt) || 0);
     if (birim === 'AD' && ad > 0) return `${ad} ad`;
+    /* Metre + kg ikisi de varsa ikisi birden (Dokuma Depo → Genel Depo girişi birim etiketi taşımaz; 10.12.2026 kullanıcı) */
+    if (mt > 0 && kg > 0) return `${mt.toLocaleString('tr-TR', { maximumFractionDigits: 2 })} mt · ${kg.toLocaleString('tr-TR', { maximumFractionDigits: 2 })} kg`;
     if (birim === 'MT' && mt > 0) return `${mt.toLocaleString('tr-TR', { maximumFractionDigits: 2 })} mt`;
     if (kg > 0) return `${kg.toLocaleString('tr-TR', { maximumFractionDigits: 2 })} kg`;
     if (mt > 0) return `${mt.toLocaleString('tr-TR', { maximumFractionDigits: 2 })} mt`;
@@ -3144,11 +3146,11 @@ function dokumaDepoTopluSepetOzet() {
 function dokumaDepoTopluSepetHtml() {
     const list = dokumaDepoTopluSevkSepet || [];
     const oz = dokumaDepoTopluSepetOzet();
-    const hedefOpts = dokumaDepoSevkHedefler().map(([k, l]) =>
-        dokumaDepoSevkHedefYetkiliMi(k)
-            ? `<option value="${k}">${pdfEsc(l)}</option>`
-            : `<option value="${k}" disabled>${pdfEsc(l)} — yalnız yönetici</option>`
-    ).join('');
+    const hedefOpts = dokumaDepoSevkHedefler().map(([k, l]) => {
+        if (!dokumaDepoSevkHedefYetkiliMi(k)) return `<option value="${k}" disabled>${pdfEsc(l)} — yalnız yönetici</option>`;
+        const engel = dokumaDepoBoyaliSepetEngeli(list, k);   // E3b: listede boyalı kumaş varken yalnız Konfeksiyon / Müşteri
+        return engel ? `<option value="${k}" disabled>${pdfEsc(l)} — ${pdfEsc(engel)}</option>` : `<option value="${k}">${pdfEsc(l)}</option>`;
+    }).join('');
     const satirlar = list.length
         ? list.map((x, i) => `<tr>
             <td class="mono" style="font-size:9px;color:var(--text3)">${pdfEsc(x.sno || '—')}</td>
@@ -3234,6 +3236,7 @@ function dokumaDepoTopluSepeteEkle(rowId) {
     const mt = Math.min(Math.max(inMt, 0), kalanMt);
     const adet = Math.min(Math.max(inAd, 0), kalanAd);
     if (kg <= 0 && mt <= 0 && adet <= 0) { erpToast('Sevk miktarı girin.', 'error'); return; }
+    if (row.boya && !(mt > 0)) { erpToast('Boyalı kumaşta metre zorunlu.', 'error'); return; }   // E3b
 
     const mevcutSepet = dokumaDepoTopluSepetSatirBul(id);
     const mevcutKg = mevcutSepet ? (parseFloat(mevcutSepet.kg) || 0) : 0;
@@ -3248,7 +3251,7 @@ function dokumaDepoTopluSepeteEkle(rowId) {
         ? (dtDokumaStokSatirUrunNorm(row) || row.kumas_cinsi || row.stok_kodu || '—')
         : (row.kumas_cinsi || row.stok_kodu || '—');
     /* Stok koduyla açılan siparişte ad kodun kendisi: ürün adı + desen + ebat siparişin kaleminden (04 dokumaDepoKalemUrunBilgi) */
-    const urunGoster = [row.urun_ad || urunAd, row.urun_desen, row.urun_ebat].filter(Boolean).join(' · ');
+    const urunGoster = [row.urun_ad || urunAd, row.urun_desen, row.urun_ebat, row.boya ? `🎨 boyalı · parti ${row.boya.parti}${row.boya.k2 ? ' · 2. kalite' : ''}` : ''].filter(Boolean).join(' · ');
     const kayit = {
         rowId: id,
         sno: typeof dokumaDepoSatirKayitSno === 'function' ? dokumaDepoSatirKayitSno(row) : (row.siparis_sno || ''),
@@ -3257,7 +3260,8 @@ function dokumaDepoTopluSepeteEkle(rowId) {
         firma: String(row.firma || '').trim(),
         kg: mevcutKg + kg,
         mt: mevcutMt + mt,
-        adet: mevcutAd + adet
+        adet: mevcutAd + adet,
+        boya: row.boya ? { parti: row.boya.parti, sid: row.siparis_id, ki: row.kalem_idx, birim: siparisKalemBirim(row.kalem || {}) } : null   // E3b (O9 / O12)
     };
     dokumaDepoTopluSevkSepet = (dokumaDepoTopluSevkSepet || []).filter(x => String(x.rowId) !== id).concat([kayit]);
     dokumaDepoTopluSepetDomGuncelle();
@@ -3269,6 +3273,42 @@ try { window.dokumaDepoTopluSepeteEkle = dokumaDepoTopluSepeteEkle; } catch (e) 
    ekranını yeniliyor, yenileme satır listesini boşaltıp baştan okuyordu → sıradaki kalemler "satır bulunamadı" ile
    düşüyordu (14.10.2026, kullanıcı: "4 kalem giriyorum, sadece 1'ini alıyor"). Panel toplu sevk bitince bir kez çizilir. */
 let _dokumaDepoTopluSevkSuruyor = false;
+
+/* ── Boyalı kumaş (E3b) · O9: boyalı satır yalnız Konfeksiyon'a ya da (MT / KG kalemde) müşteriye sevk edilir ── */
+function dokumaDepoBoyaliMusteriOlurMu(kalemBirim) { return kalemBirim === 'MT' || kalemBirim === 'KG'; }
+/** Toplu sepetteki boyalı kalemler için seçilemeyen hedefin nedeni ('' = seçilebilir) */
+function dokumaDepoBoyaliSepetEngeli(list, hedef) {
+    const boyalilar = (list || []).filter(x => x && x.boya);
+    if (!boyalilar.length || hedef === 'KONFEKSIYON') return '';
+    if (hedef !== 'MUSTERI') return 'boyalı kumaş buraya gitmez';
+    return boyalilar.every(x => dokumaDepoBoyaliMusteriOlurMu(x.boya.birim)) ? '' : 'ADET kalemin boyalı kumaşı satılmaz';
+}
+/** O12 (G2): boyalı kumaş Konfeksiyon'a giderken kalemin açık Kesim önü sevklerinde farklı parti varsa sorar (engel değil; okuma düşerse sormadan sürer).
+    kalemler = [{ sid, ki, parti, sno }]; false = vazgeçildi */
+async function dokumaDepoPartiOnayi(kalemler) {
+    if (!(kalemler || []).length) return true;
+    let farklar = [];
+    try {
+        const sids = [...new Set(kalemler.map(k => String(k.sid)))];
+        const { data, error } = await sb.from('siparis_akis').select('siparis_id,notlar,created_at').eq('islem', 'KUMAS_GELIS').in('siparis_id', sids);
+        if (error) throw error;
+        const acik = (data || []).map(r => {
+            let j = r.notlar;
+            try { if (typeof j === 'string') j = JSON.parse(j); } catch (e) { return null; }
+            const sv = ortakKesimOnuSevkOku(j, r.created_at);
+            return sv && !sv.kapali ? Object.assign(sv, { sid: String(r.siparis_id) }) : null;
+        }).filter(Boolean);
+        farklar = kalemler.map(k => ({ k, f: ortakKesimOnuPartiFarki(acik.filter(x => x.sid === String(k.sid) && x.ki === Number(k.ki)), k.parti) })).filter(x => x.f.length);
+    } catch (e) {
+        erpToast('Kesim önündeki açık partiler okunamadı — sevk sorulmadan yazılıyor.', 'warn', 5000);
+        return true;
+    }
+    if (!farklar.length) return true;
+    const metin = kalemler.length === 1
+        ? `Bu kalemde Kesim önünde ${farklar[0].f.join(', ')} partisi açık; gönderdiğiniz ${farklar[0].k.parti} farklı parti. Yine de sevk edilsin mi?`
+        : `Kesim önünde farklı parti açık — ${farklar.map(x => `${x.k.sno} ${Number(x.k.ki) + 1}. kalem: açık ${x.f.join(', ')}, gönderilen ${x.k.parti}`).join(' · ')}. Yine de sevk edilsin mi?`;
+    return typeof erpAskConfirm === 'function' ? await erpAskConfirm(metin) : confirm(metin);
+}
 
 /** Sevk hatası: tek sevkte bildirim; toplu sevkte (silentToast) kalemin nedeni olarak toplanır (opts.hatalar). */
 function dokumaDepoSevkHata(opts, mesaj, tur, sure) {
@@ -3360,6 +3400,8 @@ async function dokumaDepoTopluSevkKaydet() {
     const hedefLabel = dokumaDepoSevkHedefler().find(h => h[0] === hedef)?.[1] || hedef;
     if (!dokumaDepoSevkHedefYetkiliMi(hedef)) { erpToast(`${hedefLabel} sevkini yalnız yönetici yapabilir — Konfeksiyon'a sevk herkese açık.`, 'error', 6000); return; }
     if (_dokumaDepoTopluSevkSuruyor) return;
+    const boyaliEngel = dokumaDepoBoyaliSepetEngeli(list, hedef);
+    if (boyaliEngel) { erpToast(`Listede boyalı kumaş var: ${boyaliEngel}. Konfeksiyon'u seçin ya da boyalı kalemi listeden çıkarın.`, 'error', 7000); return; }
     /* Boyahane teslimi (E2): bugünkü kalem kalem sevk yolu (defter + KUMAS_GELIS / Genel Depo eşi) BOYAHANE için ÇALIŞMAZ — tek kapı isteği TESLIM_TOPLU, hepsi ya da hiçbiri,
        boyahane başına tek fiş (52 boyaDepoTopluTeslim). Pencere açıkken panel çizilmez (satır listesi boşalmasın — aşağıdaki sevkin bayrağı). */
     if (hedef === 'BOYAHANE') {
@@ -3385,6 +3427,8 @@ async function dokumaDepoTopluSevkKaydet() {
         musteriSevk = await dokumaDepoMusteriSevkFormAc(list);
         if (!musteriSevk) return;
     } else if (typeof confirm === 'function' && !confirm(`${list.length} kalem ${hedefLabel} hedefine toplu sevk edilsin mi?`)) return;
+    /* E3b (O12): boyalı kalemler için TEK parti sorusu — kalem kalem sorulmaz */
+    if (hedef === 'KONFEKSIYON' && !(await dokumaDepoPartiOnayi(list.filter(x => x.boya).map(x => ({ sid: x.boya.sid, ki: x.boya.ki, parti: x.boya.parti, sno: x.sno || '' }))))) return;
 
     let basarili = 0;
     const kalan = [];
@@ -3409,7 +3453,8 @@ async function dokumaDepoTopluSevkKaydet() {
                 musteriAd: musteriSevk ? musteriSevk.musteri : '',
                 teslim: musteriSevk,
                 fisGrup,
-                idTopla: yazilanIds
+                idTopla: yazilanIds,
+                partiSoruldu: true   // E3b: tek soru yukarıda soruldu
             });
             if (ok) basarili += 1;
             else {
@@ -3519,6 +3564,7 @@ function dokumaDepoSevkDefterSatirlari(rowId, row, miktar, ctx) {
         const sno = String(sipMap.get(sid)?.sno || '').trim() || lotNo.split(',')[0].trim();
         const lotTag = sno ? `[LOT_NO:${sno}]` : '';
         const hedefSip = hedef === 'KONFEKSIYON' && siparisId ? ` [SEVK_HEDEF_SIPARIS:${siparisId}]` : '';
+        const boyaTag = row.boya ? `${ortakDepoBoyaliEtiket()}[BOYA_IS:${row.boya.isId}][PARTI:${row.boya.parti}]${row.boya.k2 ? '[K2]' : ''}` : '';   // E3b (O10): boya satırı DEĞİL ([BOYA_GRUP] yok)
         satirlar.push({
             stok_kodu: String(row.stok_kodu || sno || '').trim(),
             kumas_cinsi: row.kumas_cinsi || '',
@@ -3534,8 +3580,8 @@ function dokumaDepoSevkDefterSatirlari(rowId, row, miktar, ctx) {
             islem_turu: 'ÇIKIŞ',
             kaynak_birim: hedef === 'MUSTERI' ? 'DEPO_HAREKET_KUMAS' : 'DOKUMA_DEPO_SEVK',
             updated_by: user,
-            notlar: `[DOKUMA_DEPO_SEVK]${DOKUMA_DEPO_SEVK_ETIKET}[SEVK_YER:${hedef}]${lotTag}${teslimTag} KD:${rowId} · ${ts} · ${user}${hedefSip}`,
-            islem_gecmisi: `✨ ${ts} — Dokuma Depo → ${hedefLabel} · ${sno} kalem ${parseInt(ki, 10) + 1} · ${mt.toFixed(2)} mt / ${kg.toFixed(2)} kg / ${ad} adet · ${user}`
+            notlar: `[DOKUMA_DEPO_SEVK]${DOKUMA_DEPO_SEVK_ETIKET}${boyaTag}[SEVK_YER:${hedef}]${lotTag}${teslimTag} KD:${rowId} · ${ts} · ${user}${hedefSip}`,
+            islem_gecmisi: `✨ ${ts} — Dokuma Depo → ${hedefLabel} · ${sno} kalem ${parseInt(ki, 10) + 1} · ${mt.toFixed(2)} mt / ${kg.toFixed(2)} kg / ${ad} adet · ${user}${row.boya ? ` · boyalı parti ${row.boya.parti}` : ''}`
         });
     });
     if (!satirlar.length) return { hata: 'Sevk miktarı depo kalanından düşülemedi.' };
@@ -3638,6 +3684,7 @@ function dokumaDepoKonfGelisNot({ rowId, row, kalem, meta, mt, kg, adet, user, s
         renk: row.renk || '',
         firma: row.firma || '',
         ...meta,
+        ...(row.boya ? Object.assign({ boya_is: row.boya.isId, parti: row.boya.parti, boya_firma: row.boya.firma || '' }, row.boya.k2 ? { kalite: '2' } : {}) : {}),   // E3b (O10): Kesim önü yazısı (G1) buradan
         durum: 'KESIM_BEKLIYOR',
         kesilen_kg: 0,
         kesilen_mt: 0,
@@ -3808,6 +3855,12 @@ async function dokumaDepoSevkEt(rowId, opts = {}) {
         dokumaDepoSevkHata(opts, 'Bu hedefe (Genel Depo / Müşteri) sevki yalnız yönetici yapabilir.', 'error', 6000);
         return false;
     }
+    /* E3b (O9): boyalı satır yalnız Konfeksiyon'a ya da MT / KG kalemde müşteriye (tamir satırdaki "Tamire" düğmesinden, 55) */
+    const boyali = !!(row.boya && row._kaynak === 'BOYALI');
+    if (boyali && hedef !== 'KONFEKSIYON' && !(hedef === 'MUSTERI' && dokumaDepoBoyaliMusteriOlurMu(siparisKalemBirim(row.kalem || {})))) {
+        dokumaDepoSevkHata(opts, 'Boyalı kumaş yalnız Konfeksiyon\'a ya da metre / kg kalemde müşteriye sevk edilir (boyahaneye tamir için satırdaki "Tamire" düğmesi).', 'error', 7000);
+        return false;
+    }
     /* Boyahane teslimi (E2): bugünkü sevk yolu (defter satırı + KUMAS_GELIS / Genel Depo eşi) BOYAHANE için ÇALIŞMAZ — 52 boyaDepoTeslimAc (tek kapı isteği: depo satırı +
        boya hareketi + fiş aynı işlemde). Yetki yukarıda ve 52'de yeniden sorulur. */
     if (hedef.toUpperCase() === 'BOYAHANE') {
@@ -3834,9 +3887,12 @@ async function dokumaDepoSevkEt(rowId, opts = {}) {
     /* Metre kalemde kg isteğe bağlı (17.10.2026: açık metre siparişlerinde bundan sonra kg da girilir, eski toplar kg'siz): metrenin
        hepsi gidiyorsa kalan kg de gider — metre bittiği hâlde "kg kaldı" diye satır depoda kalmasın (Dokuma Panel ddSevkKaydet aynı) */
     if (kalanMt > 0 && mt >= kalanMt - 0.001 && kg < kalanKg && siparisKalemBirim(row?.kalem || {}) === 'MT') kg = kalanKg;
+    if (boyali && kalanMt > 0 && mt >= kalanMt - 0.001 && kg < kalanKg) kg = kalanKg;   // E3b: boyalı kovada metre bitince (birim ne olursa olsun) kalan kg de gider
     if (kg <= 0 && mt <= 0 && adet <= 0) { dokumaDepoSevkHata(opts, 'Sevk miktarı girin.', 'error'); return false; }
+    if (boyali && !(mt > 0)) { dokumaDepoSevkHata(opts, 'Boyalı kumaşta metre zorunlu.', 'error'); return false; }
 
     if (!dokumaDepoSevkEdilebilirMi(row)) { dokumaDepoSevkHata(opts, 'Satır sevk edilemez.', 'error'); return false; }
+    if (boyali && hedef === 'KONFEKSIYON' && !opts.partiSoruldu && !(await dokumaDepoPartiOnayi([{ sid: siparisId, ki: row.kalem_idx, parti: row.boya.parti, sno: row.lot_no || '' }]))) return false;   // E3b (O12)
 
     const user = dtCurrentUserLabel();
     const ts = new Date().toLocaleString('tr-TR', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit' });
@@ -4293,6 +4349,33 @@ function depoHareketDefterSatirHtml(row, hideKanalOrOpts) {
       ${sonTd}
     </tr>`;
 }
+/** Boyahane satırının adı (kilit / hata cümleleri; ORTAK kural ortakBoyaSatiriMi): iade [BOYA_IADE] · iplik tamiri [BOYA_TAMIR] · iplik dönüşü [BOYA_IS:] · aksi teslim */
+function depoBoyaSatirAdi(notlar) {
+    const s = String(notlar == null ? '' : notlar);
+    if (ortakBoyaIadeMi(s)) return 'Boyahane iadesi';
+    if (s.indexOf('[BOYA_TAMIR]') >= 0) return 'Boyahane tamiri';
+    if (s.indexOf('[BOYA_IS:') >= 0) return 'Boyahane dönüşü';
+    return 'Boyahane teslimi';
+}
+/** İplik deposu satırı mı (çağıran tablo bilgisi verdiyse _tbl; yoksa kart / hareket biçimi: iplik_no ya da IP- kodu) */
+function depoSatiriIplikMi(row) {
+    if (!row) return false;
+    if (row._tbl) return row._tbl === 'iplik_stok';
+    return row.iplik_no != null || /^IP-/i.test(String(row.stok_kodu || ''));
+}
+/** İplik deposu satırının Boyahane etiketi — okunur yazı (E4, P5): Boyahaneye teslim · grup <g> | Boyahaneden iade | Boyahaneden dönüş · <iş lotu> (2. kalite) | Tamire |
+    Müşterinin boyahanesine ([SEVK_YER:BOYAHANE][BOYAHANE_TESLIM:MUSTERI]) | Boyahane (eski kayıt) (etiketsiz [SEVK_YER:BOYAHANE]). Boyahane ile ilgisi yoksa ''. */
+function depoIplikBoyaMetni(row) {
+    const ham = String((row && row.notlar) || '');
+    if (ortakBoyaSatiriMi(ham)) {
+        if (ham.indexOf('[BOYA_TAMIR]') >= 0) return 'Tamire';
+        if (ham.indexOf('[BOYA_IS:') >= 0) return 'Boyahaneden dönüş · ' + String((row && row.lot_no) || '').replace(/-2K$/i, '') + (/\[K2\]/i.test(ham) ? ' (2. kalite)' : '');
+        if (ortakBoyaIadeMi(ham)) return 'Boyahaneden iade';
+        return 'Boyahaneye teslim · grup ' + (ortakBoyaEtiketOku(ham, 'GRUP') || '—');
+    }
+    if (/\[SEVK_YER:\s*BOYAHANE\s*\]/i.test(ham)) return /\[BOYAHANE_TESLIM:\s*MUSTERI\s*\]/i.test(ham) ? 'Müşterinin boyahanesine' : 'Boyahane (eski kayıt)';
+    return '';
+}
 /** Notun okunur hâli (yalnız görünüm): sistem etiketleri gizlenir, anlamlıları düz yazı — kayıttaki not değişmez. */
 function depoHareketNotOkunur(row) {
     const ham = String((row && row.notlar) || '');
@@ -4301,7 +4384,9 @@ function depoHareketNotOkunur(row) {
     const parca = [];
     const yer = etiket('SEVK_YER');
     const boyaHareket = ortakBoyaEtiketOku(ham, 'HAREKET');   /* Boyahane teslimi / iadesi (E2): [BOYA_GRUP:g][BOYA_HAREKET:h]([BOYA_IADE]) — ORTAK etiket kuralı (30) */
-    if (boyaHareket && ortakBoyaSatiriMi(ham)) parca.push(ortakBoyaIadeMi(ham) ? 'Boyahaneden iade' : 'Boyahaneye teslim · hareket ' + boyaHareket);
+    const iplikBoya = depoSatiriIplikMi(row) ? depoIplikBoyaMetni(row) : '';   /* iplik deposu (E4): okunur Boyahane etiketi */
+    if (iplikBoya) parca.push(iplikBoya);
+    else if (boyaHareket && ortakBoyaSatiriMi(ham)) parca.push(ortakBoyaIadeMi(ham) ? 'Boyahaneden iade' : 'Boyahaneye teslim · hareket ' + boyaHareket);
     else if (yer) parca.push(yerAd[yer.toLocaleUpperCase('tr-TR')] || yer.toLocaleLowerCase('tr-TR').replace(/(^|\s)\S/g, (h) => h.toLocaleUpperCase('tr-TR')));
     const teslim = etiket('TESLIM_ALAN') || etiket('TESLİM');
     if (teslim) parca.push('Teslim: ' + teslim);
@@ -15195,7 +15280,7 @@ function konfKesimOnuBekleyenler(filtreSiparisId) {
         if (filtreSiparisId && String(r.siparis_id) !== String(filtreSiparisId)) return;
         const sid = String(r.siparis_id);
         if (!ornekler.has(sid + '|' + s.ki)) ornekler.set(sid + '|' + s.ki, r);
-        sevkler.push({ sid, ki: s.ki, t: s.t, ad: s.ad, mt: s.mt, kg: s.kg, kes: s.kes, r });
+        sevkler.push({ sid, ki: s.ki, t: s.t, ad: s.ad, mt: s.mt, kg: s.kg, kes: s.kes, parti: s.parti, boyaFirma: s.boyaFirma, k2: s.k2, r });
     });
     if (!sevkler.length) return [];
     const kesimler = [];
@@ -15221,7 +15306,7 @@ function konfKesimOnuKalemAd(siparisId, kalemIdx, ornek, kumas) {
     const k = (konfGetSiparisKalemlerById(siparisId) || [])[kalemIdx] || {};
     const j = ornek?.not_json || {};
     /* Boyahaneden (renk renk) dönen kumaş HAM değil: satırda rengi görünür (10.11.2026) */
-    const boyaRenk = j.kaynak === 'BOYAHANE' ? (j.renk || k.renk || j.kalem_renk || '') : '';
+    const boyaRenk = (j.kaynak === 'BOYAHANE' || j.boya_is != null) ? (j.renk || k.renk || j.kalem_renk || '') : '';   // j.boya_is: Dokuma Depo'nun boyalı satırından sevk
     return {
         sno: sip?.sno || ornek?.siparis_sno || '—',
         firma: sip?.firma || ornek?.firma || j.firma || '—',
@@ -15338,13 +15423,14 @@ function konfKesimOnuPanelHtml(filtreSiparisId) {
                     <button type="button" onclick="konfManuelKesimSatirKaydetByEl('${pdfEsc(kid)}')" class="btn-pro btn-primary-pro" style="padding:4px 10px;font-size:10px">Kes</button>
                 </span>`;
         const sidArg = pdfEsc(String(g.siparis_id));
+        const partiYazi = ortakKesimOnuParti(g);   /* boyalı sevk varsa "🎨 FIRMA · parti P-12" (E3b G1) */
         const dugmeler = !yaz ? '' : `<button type="button" title="Kesimi bitti — artan mal listeden düşer; Kapatılanlar'dan geri açılır" onclick="konfKesimOnuKapat('${sidArg}',${g.kalem_idx})" class="btn-pro btn-ghost-pro" style="padding:4px 8px;font-size:10px;margin-left:6px">✓ Bitti</button>`
             + (geriAlYetki ? `<button type="button" title="Yanlış sevk — bu kalemin en son sevkini geri al (mal Dokuma Depo'ya döner)" onclick="konfKesimOnuSevkGeriAl('${sidArg}',${g.kalem_idx})" class="btn-pro btn-ghost-pro" style="padding:4px 8px;font-size:10px;margin-left:4px;color:var(--rose-c)">↩ Sevki geri al</button>` : '');
         return `<tr>
             <td class="mono" style="font-size:10px;white-space:nowrap;font-weight:600;color:${gunRenk}" title="${pdfEsc(g.bekleyenTs ? new Date(g.bekleyenTs).toLocaleString('tr-TR') : '')}">${gun == null ? '—' : (gun === 0 ? 'bugün' : `${gun} gün`)}</td>
             <td class="mono" style="font-weight:600;font-size:10px">${pdfEsc(sno)}</td>
             <td style="font-size:10px;color:var(--text2);max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${pdfEsc(firma)}</td>
-            <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:500">${pdfEsc(urun)}</td>
+            <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:500">${pdfEsc(urun)}${partiYazi ? `<div style="font-size:9.5px;color:#8b5cf6;font-weight:600;overflow:hidden;text-overflow:ellipsis" title="${pdfEsc(partiYazi)}">${pdfEsc(partiYazi)}</div>` : ''}</td>
             <td class="mono" style="font-size:10px;color:var(--rose-c)">${pdfEsc(renk || '—')}</td>
             <td class="mono" style="font-size:10px;color:var(--text3)">${pdfEsc(ebat || '—')}</td>
             <td class="mono" style="text-align:right;font-size:10px">${gelen || '—'}</td>
@@ -16364,31 +16450,14 @@ function konfYikamaFisDuzeltYetkiliMi(f) {
     return [erpCurrentUser?.display_name, erpCurrentUser?.username].some((x) => x && konfNormTxt(x) === giren);
 }
 
-/* Fiş satırının kesim/yıkama payları. Eski tek satırlı fişte (satırda `ky` yok) fişin ky_deltalar'ı o satırındır;
-   çok satırlı eski fişte hangi pay hangi satırın bilinmez → null (adet değiştirilmez). */
+/* Fiş satırının kesim/yıkama payları — kural ORTAK (30 ortakYikamaFisSatirKy; Konfeksiyon Panel aynı fonksiyon). */
 function konfYikamaFisSatirKy(j, si) {
-    const n = (v) => parseInt(v, 10) || 0;
-    const satirlar = Array.isArray(j?.satirlar) ? j.satirlar : [];
-    const s = satirlar[si];
-    const cevir = (liste) => liste.map((d) => ({ ...d, id: String(d.id), pay: n(d.pay) })).filter((d) => d.pay > 0);
-    if (Array.isArray(s?.ky)) return cevir(s.ky);
-    if (satirlar.length === 1 && Array.isArray(j?.ky_deltalar) && j.ky_deltalar.length) return cevir(j.ky_deltalar);
-    return null;
+    return ortakYikamaFisSatirKy(j, si);
 }
 
-/* Satırın kalemindeki kesim/yıkama satırları (artışın alınabileceği yerler): önce satırın kendi payları, sonra eskiden yeniye. */
+/* Satırın kalemindeki kesim/yıkama satırları (artışın alınabileceği yerler) — kural ORTAK (30 ortakYikamaFisAdaylari). */
 function konfYikamaFisSatirAdaylari(s, ky, paylar) {
-    const ilk = ky && ky.length ? konfKesimGecmisBul(ky[0].id) : null;
-    const sid = String(s?.siparis_id || ilk?.siparis_id || '');
-    const kiS = parseInt(s?.kalem_idx, 10);
-    const ki = Number.isFinite(kiS) ? kiS : parseInt(ilk?.kalem_idx, 10);
-    const kalem = (sid && Number.isFinite(ki))
-        ? (_konfKesimGecmisCache || [])
-            .filter((k) => String(k.siparis_id) === sid && Number(k.kalem_idx) === ki && paylar.has(String(k.id)))
-            .map((k) => String(k.id))
-            .sort((a, b) => (paylar.get(a).ts - paylar.get(b).ts))
-        : [];
-    return [...new Set([...(ky || []).map((d) => d.id), ...kalem])];
+    return ortakYikamaFisAdaylari(s, ky, paylar, _konfKesimGecmisCache || []);
 }
 
 async function konfYikamaFisTazeOku(fisId) {
@@ -16403,61 +16472,23 @@ async function konfYikamaFisTazeOku(fisId) {
 }
 
 /* YAZMAZ. istenenler: satır sırasıyla yeni adet (null = değişmez). Sayılar kesim/yıkama önbelleğinden (çağıran tazeler).
+   Kural ORTAK (30 ortakYikamaFisDuzeltPlan — Konfeksiyon Panel fiş düzeltmesi de onu çağırır): yalnız adedi değişen satır.
    → { islemler: [{si, id, delta}], hatalar: [metin] } */
 function konfYikamaFisDuzeltPlan(j, istenenler) {
-    const n = (v) => parseInt(v, 10) || 0;
-    const satirlar = Array.isArray(j?.satirlar) ? j.satirlar : [];
-    const paylar = konfYikamaKalemPaylari();
-    const yikamada = new Map(), hazir = new Map();
-    paylar.forEach((p, id) => { yikamada.set(id, n(p.yikamada)); hazir.set(id, n(p.gidecek)); });
-    const islemler = [], hatalar = [];
-    satirlar.forEach((s, si) => {
-        const eski = n(s.adet);
-        const istenen = istenenler[si] == null ? eski : Math.max(0, n(istenenler[si]));
-        if (istenen === eski) return;
-        const etiket = [s.siparis_sno, s.desen, s.renk, s.ebat].filter(Boolean).join(' · ') || `${si + 1}. satır`;
-        const ky = konfYikamaFisSatirKy(j, si);
-        if (!ky) { hatalar.push(`${etiket}: eski biçimde kaydedilmiş fiş satırı — adedi değiştirilemez (yalnız firma / irsaliye).`); return; }
-        if (!ky.some((d) => paylar.has(d.id))) { hatalar.push(`${etiket}: kesim kaydı bulunamadı ya da sipariş kapanmış — adedi değiştirilemez.`); return; }
-        if (istenen < eski) {
-            let dus = eski - istenen;
-            for (let i = ky.length - 1; i >= 0 && dus > 0; i--) {   /* en son eklenen paydan başla */
-                const d = ky[i];
-                const al = Math.min(d.pay, yikamada.get(d.id) || 0, dus);
-                if (al <= 0) continue;
-                dus -= al;
-                yikamada.set(d.id, (yikamada.get(d.id) || 0) - al);
-                hazir.set(d.id, (hazir.get(d.id) || 0) + al);
-                islemler.push({ si, id: d.id, delta: -al });
-            }
-            if (dus > 0) hatalar.push(`${etiket}: en az ${istenen + dus} ad olabilir — bu kadarı yıkamadan gelmiş (kaliteye geçmiş), geri alınamaz.`);
-        } else {
-            let ekle = istenen - eski;
-            for (const id of konfYikamaFisSatirAdaylari(s, ky, paylar)) {
-                if (ekle <= 0) break;
-                const al = Math.min(hazir.get(id) || 0, ekle);
-                if (al <= 0) continue;
-                ekle -= al;
-                hazir.set(id, (hazir.get(id) || 0) - al);
-                yikamada.set(id, (yikamada.get(id) || 0) + al);
-                islemler.push({ si, id, delta: al });
-            }
-            /* Kesimsiz gönderilmiş satır (Konfeksiyon Panel: kesim kaydı yokken yıkamaya gönderim) — tabletteki fiş
-               düzeltmesiyle aynı: hazır mal yetmezse artış kesimsiz paya yazılır (sınırı yok, kesim kaydı yok). */
-            const kesimsiz = ekle > 0 ? ky.find((d) => d.kesimsiz || ortakKesimKesimsizMi(konfKesimGecmisBul(d.id)?.kaynak)) : null;
-            if (kesimsiz) {
-                yikamada.set(kesimsiz.id, (yikamada.get(kesimsiz.id) || 0) + ekle);
-                islemler.push({ si, id: kesimsiz.id, delta: ekle });
-                ekle = 0;
-            }
-            if (ekle > 0) hatalar.push(`${etiket}: en çok ${istenen - ekle} ad olabilir — bu üründen yıkamaya hazır mal bu kadar.`);
-        }
-    });
-    return { islemler, hatalar };
+    return ortakYikamaFisDuzeltPlan(j, istenenler, konfYikamaKalemPaylari(), _konfKesimGecmisCache || []);
 }
 
-/* YAZMA KAPISI — fiş düzeltmesinin ve geri almanın tek yazıcısı. */
+/* YAZMA KAPISI — fiş düzeltmesinin ve geri almanın tek yazıcısı. Tek çalışma (27.11.2026): bir düzeltme sürerken
+   ikincisi başlamaz (Konfeksiyon Panel'de kayıt sürerken ikinci dokunuş fişi iki kez işliyordu). */
+let _konfYikamaFisDuzeltSuruyor = false;
 async function konfYikamaFisDuzeltUygula(fisId, opts = {}) {
+    if (_konfYikamaFisDuzeltSuruyor) throw new Error('Önceki fiş düzeltmesi sürüyor — bitmesini bekleyin.');
+    _konfYikamaFisDuzeltSuruyor = true;
+    try { return await konfYikamaFisDuzeltUygulaIc(fisId, opts); }
+    finally { _konfYikamaFisDuzeltSuruyor = false; }
+}
+
+async function konfYikamaFisDuzeltUygulaIc(fisId, opts = {}) {
     const n = (v) => parseInt(v, 10) || 0;
     const geriAl = !!opts.geriAl;
     const neden = String(opts.neden || '').trim();
@@ -16500,14 +16531,10 @@ async function konfYikamaFisDuzeltUygula(fisId, opts = {}) {
     for (const is of plan.islemler) {
         try {
             await konfKySayacYaz(is.id, (cur) => {
-                const kes = n(cur.kesilen_adet), sevk = n(cur.yikama_sevk_adet), gel = n(cur.yikama_gelen_adet);
-                const yeniSevk = sevk + is.delta;
-                if (yeniSevk < 0) throw new Error('Yıkama sayısı eksiye düşerdi — kayıt başka yerden değişmiş, listeyi yenileyin.');
-                if (is.delta < 0 && yeniSevk < gel) throw new Error(`Bu kayıttan ${gel} ad yıkamadan gelmiş — yıkamaya giden bunun altına inemez (başka cihazdan giriş yapılmış olabilir).`);
-                if (is.delta > 0 && kes > 0 && yeniSevk > kes) throw new Error(`En fazla ${Math.max(0, kes - sevk)} ad eklenebilir (başka cihazdan sevk yapılmış).`);
+                const sonuc = ortakYikamaFisSayacYama(cur, is.delta);   /* sınırlar ORTAK, taze satırda */
+                if (sonuc.hata) throw new Error(sonuc.hata);
                 return {
-                    yikama_sevk_adet: yeniSevk,
-                    durum: yeniSevk <= 0 ? 'YIKAMA_BEKLIYOR' : (gel >= yeniSevk ? 'KALITE_BEKLIYOR' : (kes > 0 && yeniSevk < kes ? 'YIKAMA_KISMEN' : 'YIKAMADA')),
+                    ...sonuc.yama,
                     notlar: JSON.stringify({ son_sevk_duzelt: { fark: is.delta, user, ts, fis_id: String(fisId), fis_no: fisNo } })
                 };
             }, konfKesimGecmisBul(is.id));
@@ -16515,33 +16542,19 @@ async function konfYikamaFisDuzeltUygula(fisId, opts = {}) {
         } catch (e) { hata = e; break; }
     }
 
-    /* 3) fiş — GERÇEKTE yazılan paylarla */
-    const sonSatirlar = [];
-    satirlar.forEach((s, si) => {
-        const deltalar = yapilan.filter((x) => x.si === si);
-        if (!deltalar.length) { sonSatirlar.push(s); return; }
-        const m = new Map((konfYikamaFisSatirKy(j, si) || []).map((d) => [d.id, { ...d }]));
-        deltalar.forEach((x) => { const d = m.get(x.id) || { id: x.id, pay: 0 }; d.pay += x.delta; m.set(x.id, d); });
-        const ky = [...m.values()].filter((d) => d.pay > 0);
-        const adet = n(s.adet) + deltalar.reduce((t, x) => t + x.delta, 0);
-        if (adet > 0) sonSatirlar.push({ ...s, adet, ky });
-    });
-    const sonToplam = sonSatirlar.reduce((t, s) => t + n(s.adet), 0);
-    const kayit = { ts, user, eski_toplam: eskiToplam, yeni_toplam: sonToplam, neden, ...(geriAl ? { geri_al: true } : {}), ...(hata ? { yarim: String(hata.message || hata).slice(0, 200) } : {}) };
-    const duzeltmeler = [...(Array.isArray(j.duzeltmeler) ? j.duzeltmeler : []), kayit];
-    const yeniJ = sonSatirlar.length
-        ? { ...j, fis_firma: yeniFirma, fis_irsaliye: yeniIrs, toplam_ad: sonToplam, kalem_say: sonSatirlar.length,
-            satirlar: sonSatirlar, ky_deltalar: sonSatirlar.flatMap((s) => Array.isArray(s.ky) ? s.ky : []), duzeltmeler }
-        : { ...j, iptal: true, iptal_ts: ts, iptal_user: user, duzeltmeler };   /* satırlar kalır (ne geri alındığı görünsün) */
+    /* 3) fiş — GERÇEKTE yazılan paylarla (kural ORTAK: 30 ortakYikamaFisYeniHali; değişmeyen satır aynen kalır) */
+    const kayit = { ts, user, eski_toplam: eskiToplam, neden, ...(geriAl ? { geri_al: true } : {}), ...(hata ? { yarim: String(hata.message || hata).slice(0, 200) } : {}) };
+    const yeni = ortakYikamaFisYeniHali(j, yapilan, { firma: yeniFirma, irsaliye: yeniIrs, ts, user, kayit });
+    const yeniJ = yeni.not, sonToplam = yeni.toplam;
     const fisYaz = await sb.from('siparis_akis').update({
-        kalem_ad: yeniJ.fis_firma || r.kalem_ad, miktar: sonSatirlar.length ? sonToplam : r.miktar, notlar: JSON.stringify(yeniJ)
+        kalem_ad: yeniJ.fis_firma || r.kalem_ad, miktar: yeni.iptal ? r.miktar : sonToplam, notlar: JSON.stringify(yeniJ)
     }).eq('id', fisId).select('id');
     if (fisYaz.error) {
         console.error('yıkama fişi yazılamadı', fisYaz.error);
         throw new Error(`Sayaçlar düzeltildi ama fiş kaydı yazılamadı (${fisYaz.error.message || fisYaz.error}) — fişte eski adetler görünebilir.`);
     }
     if (hata) throw new Error(`Düzeltme yarım kaldı: ${hata.message || hata}\nFiş, gerçekte yazılan adetlerle kaydedildi (${sonToplam} ad).`);
-    return { eskiToplam, yeniToplam: sonToplam, iptal: !sonSatirlar.length };
+    return { eskiToplam, yeniToplam: sonToplam, iptal: yeni.iptal };
 }
 
 async function konfYikamaFisDuzeltSonrasi() {
@@ -19909,6 +19922,7 @@ let dtDosyaAktif = 'SIPARIS';
 let dokumaDepoFiltre = { q: '', durum: 'HEPSI', siparisId: '' };
 let _dokumaDepoKdSatirlariCache = [];
 let _dokumaDepoDuzeltKayitlari = [];   /* dtDokumaDepoKdTopluYukle doldurur: [{ sid, ki, sip, liste: depo_duzelt }] */
+const _dokumaDepoBoyaIsNo = new Map();   /* boya işi kimliği → numarası (boyalı satırlar, 04 dokumaDepoBoyaIsNoOku) */
 const DT_OPS_LS_KEY = 'erp_dt_ops_v3';
 const DT_HAREKET_MAX = 3000;
 
@@ -20764,9 +20778,50 @@ async function dokumaDepoSevkDefteriOku() {
     const { data, error } = await sbTumSatirlar(() => sb.from('kumas_stok')
         .select('id,siparis_id,kalem_idx,miktar_mt,miktar_kg,cuval_sayisi')
         .like('notlar', '%' + DOKUMA_DEPO_SEVK_ETIKET + '%')
+        .not('notlar', 'like', '%' + ortakDepoBoyaliEtiket() + '%')   /* boyalı satır ham deftere girmez (E3b O7) */
         .order('id', { ascending: true }));
     if (error) throw error;
     return ortakDepoDefterTopla(data);   /* ORTAK kural — Dokuma Paneli aynı fonksiyonu çağırır */
+}
+/* Boyahaneden boyalı dönen kumaş (Boyahane E3b, 10.12.2026): defter satırları [DD_V2][DD_BOYALI] — ham kalandan ayrı "boyalı kova"
+   (sipariş + kalem + boya işi + parti + kalite). Hesap ORTAK (30 ortakDepoBoyaliTopla); satır yoksa liste boş. */
+async function dokumaDepoBoyaliOku() {
+    const { data, error } = await sbTumSatirlar(() => sb.from('kumas_stok')
+        .select('id,siparis_id,kalem_idx,miktar_mt,miktar_kg,top_sayisi,notlar,firma,kumas_rengi,parti_no,created_at')
+        .like('notlar', '%' + ortakDepoBoyaliEtiket() + '%')
+        .order('id', { ascending: true }));
+    if (error) throw error;
+    return data || [];
+}
+/** Boya işi numaraları (satır notunda yalnız kimlik var): boyalı satır varsa tek küçük istek. Okunamazsa "iş #id" yazılır. */
+async function dokumaDepoBoyaIsNoOku(rows) {
+    const idler = [...new Set((rows || []).map(r => (ortakDepoBoyaliOku(r.notlar) || {}).isId).filter(x => x != null))];
+    if (!idler.length) return;
+    try {
+        const { data, error } = await sb.from('boya_is').select('id,no').in('id', idler);
+        if (error) throw error;
+        (data || []).forEach(x => _dokumaDepoBoyaIsNo.set(Number(x.id), x.no));
+    } catch (e) { console.warn('boya işi numarası okunamadı', e); }
+}
+function dokumaDepoBoyaIsAdi(isId) {
+    if (isId == null) return '';
+    return _dokumaDepoBoyaIsNo.get(Number(isId)) || ('iş #' + isId);
+}
+/** Sevk edilenler'de boyalı satırın hedef yazısı (E3b, ana + mobil): [DD_BOYALI] + [BOYA_GRUP]; yön metre / kg işaretinden — artı "🎨 Boyahaneden dönüş",
+    eksi "Tamire (boyahane)" · iş · parti · 2. kalite. Boyalı boya satırı değilse '' (boyalı müşteri / Konfeksiyon sevki bugünkü hedef adıyla görünür). */
+function dokumaDepoBoyaliHedefMetni(r) {
+    const boyali = r && ortakBoyaSatiriMi(r.notlar) ? ortakDepoBoyaliOku(r.notlar) : null;
+    if (!boyali) return '';
+    return [(parseFloat(r.miktar_mt) > 0 || parseFloat(r.miktar_kg) > 0) ? '🎨 Boyahaneden dönüş' : 'Tamire (boyahane)',
+        dokumaDepoBoyaIsAdi(boyali.isId), boyali.parti ? 'parti ' + boyali.parti : '', boyali.k2 ? '2. kalite' : ''].filter(Boolean).join(' · ');
+}
+
+/** Dokuma Depo boyalı satırının görünen etiketi: "🎨 boyalı · MOCHA · BI-2026-0001 · RATEKS BASKI BOYA · parti P-12 · 2. kalite · 3 top" */
+function dokumaDepoBoyaliEtiketMetni(r) {
+    const b = r && r.boya;
+    if (!b) return '';
+    return ['🎨 boyalı', r.renk, dokumaDepoBoyaIsAdi(b.isId), b.firma, b.parti ? 'parti ' + b.parti : '', b.k2 ? '2. kalite' : '',
+        b.top > 0 ? b.top + ' top' : ''].filter(Boolean).join(' · ');
 }
 
 async function dtDokumaDepoKdTopluYukle() {
@@ -20776,6 +20831,7 @@ async function dtDokumaDepoKdTopluYukle() {
     let topluTam = false;
     /* Sevk defteri dokuma kayıtlarıyla aynı anda okunur; okunamazsa depo GÖSTERİLMEZ (fazla görünüp ikinci kez sevk edilmesin) */
     const defterSoz = dokumaDepoSevkDefteriOku().then(m => ({ m }), e => ({ e }));
+    const boyaliSoz = dokumaDepoBoyaliOku().then(r => ({ r }), e => ({ e }));
 
     try {
         /* Sayfalı: sunucu tek istekte 1000 satır verir (01.10.2026: 174 KD_DOKUMA satırı, büyüyor) */
@@ -20843,20 +20899,47 @@ async function dtDokumaDepoKdTopluYukle() {
         if (cached?.urunler) kdBySiparis.set(sid, cached);
     });
 
+    const boyaliSonuc = await boyaliSoz;
+    if (boyaliSonuc.e) throw new Error('Boyalı kumaş kayıtları okunamadı: ' + (boyaliSonuc.e.message || boyaliSonuc.e));
+    const kovalar = ortakDepoBoyaliTopla(boyaliSonuc.r);   /* ORTAK kural — SQL v_dokuma_depo_boyali ve Dokuma Paneli ile aynı */
+    const planSipler = new Set(kdBySiparis.keys());
+    kovalar.forEach(k => planSipler.add(String(k.sid)));
+
     /* Kumaş planı (29): kumaşa bağlı kalemin dokuması kumaşın adıyla görünür — ağaçlar tek toplu
        okumayla (önbellekte tazeyse ağa çıkmaz). */
-    if (typeof sbKdGetMany === 'function' && typeof kumasPlaniKalemKumasi === 'function' && kdBySiparis.size) {
-        try { await sbKdGetMany([...kdBySiparis.keys()], 'KD_URUN_AGACI'); } catch (e) { console.warn('dokuma depo ürün ağacı', e); }
+    if (typeof sbKdGetMany === 'function' && typeof kumasPlaniKalemKumasi === 'function' && planSipler.size) {
+        try { await sbKdGetMany([...planSipler], 'KD_URUN_AGACI'); } catch (e) { console.warn('dokuma depo ürün ağacı', e); }
     }
+    await dokumaDepoBoyaIsNoOku(boyaliSonuc.r);
     const defterSonuc = await defterSoz;
     if (defterSonuc.e) throw new Error('Sevk kayıtları okunamadı: ' + (defterSonuc.e.message || defterSonuc.e));
     const sevkDefteri = defterSonuc.m;
     const birlestirMap = new Map();
     const duzeltKayitlari = [];   /* admin depo düzeltmeleri (35-dokuma-depo-duzelt.js) — kalanı sıfırlanan kalem de listede kalır */
+    const sipKalemleri = (sip) => {
+        try { return typeof sip.cins === 'string' ? JSON.parse(sip.cins) : (sip.cins || []); } catch (e) { return []; }
+    };
+    /* Kalemin görünen alanları — ham satır ve boyalı satır aynısı. Görünen ad, renk (HAM) ve stok kodu kumaştan: ham kumaş
+       ilk ürünün adıyla değil kumaşın adıyla listelenir. HER KALEM KENDİ SATIRI (11.11.2026, kullanıcı: "2 farklı ebat girildi ama
+       boyahaneye gönderirken tek ebat olarak geliyor, ikisini bir toplayıp giriyor"): anahtar eskiden sipariş + müşteri + ürün +
+       renkti — aynı ürünün farklı ebatı / kumaş planının iki kumaşı (SP747: A 473 m + B 146 m) tek satıra düşüyor, sevkte tek kod,
+       tek boya işi, Konfeksiyon'a ilk kaleme gidiyordu. Dokuma Panel (ddListeKur) zaten kalem kalem listeler. */
+    const kalemSatiri = (sid, sip, kalemler, idx) => {
+        const kalem = kalemler[idx] || {};
+        const kb = typeof kumasPlaniKalemKumasi === 'function' ? kumasPlaniKalemKumasi(sip, idx) : null;
+        const gorunen = kb ? kb.kalem : kalem;
+        const urunEtiket = gorunen.ad || gorunen.kod || '';
+        const bKey = `${dtDokumaStokBirlestirmeAnahtari(sip, kalem)}|K${idx}`;
+        return {
+            kalem, gorunen, urunBilgi: dokumaDepoKalemUrunBilgi(gorunen),
+            bKey,
+            stokKodu: kb && kb.km.kod ? kb.km.kod : dtDokumaDepoStokKodu(kalem),
+            baslik: dtDokumaDepoStokBaslik(sip, gorunen, urunEtiket)
+        };
+    };
     kdBySiparis.forEach((kd, sid) => {
         const sip = sipMap.get(sid) || { id: sid, firma: '', sno: '' };
-        let kalemler = [];
-        try { kalemler = typeof sip.cins === 'string' ? JSON.parse(sip.cins) : (sip.cins || []); } catch (e) { kalemler = []; }
+        const kalemler = sipKalemleri(sip);
         Object.entries(kd.urunler || {}).forEach(([key, u]) => {
             const idx = parseInt(key, 10);
             if (!Number.isFinite(idx)) return;
@@ -20870,18 +20953,7 @@ async function dtDokumaDepoKdTopluYukle() {
             if (!kalan) return;
             const { mt, kg, ad } = kalan;
             const sonTarih = kalan.son;
-            const kalem = kalemler[idx] || {};
-            /* Görünen ad, renk (HAM) ve stok kodu kumaştan — ham kumaş ilk ürünün adıyla değil kumaşın adıyla listelenir.
-               HER KALEM KENDİ SATIRI (11.11.2026, kullanıcı: "2 farklı ebat girildi ama boyahaneye gönderirken tek ebat olarak
-               geliyor, ikisini bir toplayıp giriyor"): anahtar eskiden sipariş + müşteri + ürün + renkti — aynı ürünün farklı ebatı /
-               kumaş planının iki kumaşı (SP747: A 473 m + B 146 m) tek satıra düşüyor, sevkte tek kod, tek boya işi, Konfeksiyon'a
-               ilk kaleme gidiyordu. Dokuma Panel (ddListeKur) zaten kalem kalem listeler. */
-            const kb = typeof kumasPlaniKalemKumasi === 'function' ? kumasPlaniKalemKumasi(sip, idx) : null;
-            const gorunen = kb ? kb.kalem : kalem;
-            const bKey = `${dtDokumaStokBirlestirmeAnahtari(sip, kalem)}|K${idx}`;
-            const stokKodu = kb && kb.km.kod ? kb.km.kod : dtDokumaDepoStokKodu(kalem);
-            const urunEtiket = gorunen.ad || gorunen.kod || '';
-            const urunBilgi = dokumaDepoKalemUrunBilgi(gorunen);
+            const { kalem, gorunen, urunBilgi, bKey, stokKodu, baslik } = kalemSatiri(sid, sip, kalemler, idx);
             if (!birlestirMap.has(bKey)) {
                 birlestirMap.set(bKey, {
                     _birlestirKey: bKey,
@@ -20890,7 +20962,7 @@ async function dtDokumaDepoKdTopluYukle() {
                     firma: sip.firma || '',
                     renk: gorunen.renk || '',
                     stok_kodu: stokKodu,
-                    kumas_cinsi: dtDokumaDepoStokBaslik(sip, gorunen, urunEtiket),
+                    kumas_cinsi: baslik,
                     lot_no: sip.sno || '',
                     miktar_mt: 0,
                     miktar_kg: 0,
@@ -20956,6 +21028,43 @@ async function dtDokumaDepoKdTopluYukle() {
         };
         if (satir.created_at && !dtDokumaDepoTarihBugunVeSonrasi(satir.created_at)) return;
         result.push(satir);
+    });
+
+    /* Boyalı satırlar (E3b O9): kova başına bir satır — metre / kg / top, adet yok; kalanı olmayan kova listede yok (eksi yalnız gösterimde 0) */
+    kovalar.forEach((k) => {
+        const mt = Math.max(0, k.kalan.mt), kg = Math.max(0, k.kalan.kg);
+        if (!(mt > 0 || kg > 0)) return;
+        const sid = String(k.sid), idx = k.ki;
+        const sip = sipMap.get(sid) || { id: sid, firma: '', sno: '' };
+        const { kalem, gorunen, urunBilgi, bKey, stokKodu, baslik } = kalemSatiri(sid, sip, sipKalemleri(sip), idx);
+        const anahtar = `${bKey}|${ortakDepoBoyaliKovaEki(k.isId, k.parti, k.k2)}`;   /* liste birleştirme: ürün + kovanın parçaları (ORTAK sıra) */
+        result.push({
+            _birlestirKey: anahtar,
+            _kaynak: 'BOYALI',
+            _kdOnly: true,
+            id: dtDokumaDepoKdRowId(anahtar),
+            firma: sip.firma || '',
+            renk: k.renk || gorunen.renk || '',
+            stok_kodu: stokKodu,
+            kumas_cinsi: k.renk ? dtDokumaDepoStokBaslik(sip, Object.assign({}, gorunen, { renk: k.renk }), gorunen.ad || gorunen.kod || '') : baslik,   // boyalı: "HAM" değil boya rengi
+            lot_no: sip.sno || '',
+            lot_nos: sip.sno ? [sip.sno] : [],
+            miktar_mt: mt,
+            miktar_kg: kg,
+            cuval_sayisi: 0,
+            siparis_id: sip.id,
+            siparis_ids: [sid],
+            kalem,
+            kalem_idx: idx,
+            kalem_refs: [{ siparis_id: sid, kalem_idx: idx }],
+            kalem_kalan: { [`${sid}|${idx}`]: { mt, kg, ad: 0 } },
+            urun_ad: urunBilgi.ad,
+            urun_desen: urunBilgi.desen,
+            urun_ebat: urunBilgi.ebat,
+            boya: { isId: k.isId, isNo: _dokumaDepoBoyaIsNo.get(k.isId) || '', parti: k.parti, k2: k.k2, firma: k.firma || '', top: Math.max(0, k.kalan.top) },
+            created_at: k.son || null,
+            notlar: ''
+        });
     });
 
     _dokumaDepoKdSatirlariCache = result;
@@ -21038,6 +21147,7 @@ function dokumaDepoSevkEdilenlerHtml() {
            (yalnız BOYA_TAKIP'li, masaüstü — başkasına / mobilde düz yazı); düzeltme / silme yalnız Boyahane ekranından */
         const boyaSatiri = ortakBoyaSatiriMi(r.notlar), boyaIade = boyaSatiri && ortakBoyaIadeMi(r.notlar);
         const boyaGit = boyaSatiri && !window.ERP_MOBIL_LITE && typeof boyaYetkiliMi === 'function' && boyaYetkiliMi();
+        const boyaliHedef = dokumaDepoBoyaliHedefMetni(r);
         const islem = boyaSatiri
             ? (boyaGit ? `<button type="button" class="btn-pro btn-ghost-pro" style="padding:2px 8px;font-size:9.5px" title="Boyahane ekranında bu grubun hareketleri" onclick="boyaDepoGrubaGit(${pdfEsc(JSON.stringify(ortakBoyaEtiketOku(r.notlar, 'GRUP')))}, ${pdfEsc(JSON.stringify(r.siparis_id == null ? null : r.siparis_id))})">Boyahanede aç →</button>` : '<span style="font-size:9px;color:var(--text3)">Boyahane</span>')
             : hedef.toUpperCase() === 'KONFEKSIYON'
@@ -21047,14 +21157,14 @@ function dokumaDepoSevkEdilenlerHtml() {
             <td class="mono" style="font-size:10px;white-space:nowrap;color:var(--text2)">${pdfEsc(r.created_at ? new Date(r.created_at).toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—')}</td>
             <td class="mono" style="font-weight:600;font-size:10px">${pdfEsc(r.siparis_sno || r.lot_no || '—')}</td>
             <td style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10.5px" title="${pdfEsc(r.kumas_cinsi || '')}">${pdfEsc(r.kumas_cinsi || r.stok_kodu || '—')}</td>
-            <td style="font-size:10.5px;font-weight:600">${pdfEsc(boyaSatiri ? (boyaIade ? '↩ Boyahaneden iade' : ['Boyahane', r.stok_kodu, r.firma].filter(Boolean).join(' · ')) : (hedefAd[hedef.toUpperCase()] || hedef || '—'))}</td>
+            <td style="font-size:10.5px;font-weight:600">${pdfEsc(boyaSatiri ? (boyaliHedef || (boyaIade ? '↩ Boyahaneden iade' : ['Boyahane', r.stok_kodu, r.firma].filter(Boolean).join(' · '))) : (hedefAd[hedef.toUpperCase()] || hedef || '—'))}</td>
             <td class="mono" style="text-align:right;font-size:10.5px;font-weight:700">${miktar}${duzeltildi ? ' <span title="Sonradan düzeltildi" style="color:var(--amber-c)">✎</span>' : ''}</td>
             <td style="font-size:10px;color:var(--text2)">${pdfEsc(r.updated_by || '—')}</td>
             <td style="white-space:nowrap;text-align:center">${islem}</td>
         </tr>`;
     }).join('');
     return `<details class="panel-box" style="margin-top:12px;padding:10px 14px" ${_dokumaDepoSevklerAcik ? 'open' : ''} ontoggle="_dokumaDepoSevklerAcik=this.open">
-        <summary style="cursor:pointer;font-size:11px;font-weight:700;color:var(--text2)">Sevk edilenler <span style="font-weight:500;color:var(--text3)">· son 60 gün · ${satirlar.length} satır — Konfeksiyon sevki Kesim önünden, müşteri / terbiye / genel depo sevki yalnız yönetici tarafından düzeltilir / geri alınır${satirlar.some(r => ortakBoyaSatiriMi(r.notlar)) ? '; Boyahane teslim / iadesi sevk sayılmaz, Boyahane ekranından düzeltilir' : ''}</span></summary>
+        <summary style="cursor:pointer;font-size:11px;font-weight:700;color:var(--text2)">Sevk edilenler <span style="font-weight:500;color:var(--text3)">· son 60 gün · ${satirlar.length} satır — Konfeksiyon sevki Kesim önünden, müşteri / terbiye / genel depo sevki yalnız yönetici tarafından düzeltilir / geri alınır${satirlar.some(r => ortakBoyaSatiriMi(r.notlar)) ? '; Boyahane teslimi / iadesi / dönüşü sevk sayılmaz, Boyahane ekranından düzeltilir' : ''}</span></summary>
         <div style="overflow:auto;margin-top:10px">
             <table class="dt-table" style="width:100%;border-collapse:collapse">
                 <thead><tr><th style="text-align:left">Tarih</th><th style="text-align:left">Sipariş</th><th style="text-align:left">Ürün</th><th style="text-align:left">Hedef</th><th style="text-align:right">Miktar</th><th style="text-align:left">Sevk eden</th><th></th></tr></thead>
@@ -21111,7 +21221,7 @@ function dokumaDepoGorunurSatirlar(rows, f) {
     if (q) {
         rows = rows.filter(r => {
             const sno = kayitSnoAl(r);
-            const blob = [r.lot_no, r.stok_kodu, r.kumas_cinsi, r.firma, r.marka, r.renk, sno, r.siparis_id, r.urun_ad, r.urun_desen, r.urun_ebat]
+            const blob = [r.lot_no, r.stok_kodu, r.kumas_cinsi, r.firma, r.marka, r.renk, sno, r.siparis_id, r.urun_ad, r.urun_desen, r.urun_ebat, dokumaDepoBoyaliEtiketMetni(r)]
                 .map(x => erpAramaKatla(String(x || ''))).join(' ');
             return q.split(/\s+/).filter(Boolean).every(t => blob.includes(t));
         });
@@ -21305,21 +21415,24 @@ async function renderDokumaDepoIcerik(opts) {
                 </div>`
                     : `<button type="button" class="btn-pro btn-primary-pro" style="padding:4px 8px;font-size:9px" onclick="sevkiyatMerkezAc('DOKUMA_DEPO')">Sevk →</button>`)
                 : (sevkEdildi ? '<span style="font-size:8px;color:var(--text3)">—</span>' : '<span style="font-size:8px;color:var(--text3)">—</span>');
+            /* E3b (O9): boyalı satırdan boyahaneye tamir — Boyahane tamir penceresi, kova seçili (55) */
+            const tamirBtn = r.boya && sevkEdilebilir && typeof boyaSimteksKurulu === 'function' && boyaSimteksKurulu() && boyaSimteksTamirYetkiliMi()
+                ? ` <button type="button" class="btn-pro btn-ghost-pro dd2-tamir" style="padding:3px 7px;font-size:10px;white-space:nowrap" title="Boyahaneye tamire gönder" onclick="event.stopPropagation();boyaSimteksTamirAc('${pdfEsc(String(r.id))}')">↺ Tamire</button>` : '';
             /* Admin: depodaki kalanı düzelt / depodan kaldır — dokuma girişleri değişmez (35-dokuma-depo-duzelt.js) */
-            const duzeltBtn = !sevkGirisAktif && typeof dokumaDepoDuzeltYetkiliMi === 'function' && dokumaDepoDuzeltYetkiliMi()
+            const duzeltBtn = !sevkGirisAktif && !r.boya && typeof dokumaDepoDuzeltYetkiliMi === 'function' && dokumaDepoDuzeltYetkiliMi()
                 ? ` <button type="button" class="btn-pro btn-ghost-pro" style="padding:3px 7px;font-size:10px" title="Admin: depodaki kalanı düzelt / depodan kaldır (dokuma girişleri ve sevkler değişmez)" onclick="event.stopPropagation();dokumaDepoDuzeltAc('${pdfEsc(String(r.id))}')">⚙</button>` : '';
             out.push(`<tr class="dd-firma-row is-collapsed" data-firma="${dataKey}">
                 <td class="mono dd2-tarih" style="font-size:10px;color:var(--text3);white-space:nowrap;padding:6px 8px">${pdfEsc(tarihKisa)}</td>
                 <td class="mono dd2-renk" style="font-size:10px;color:var(--rose-c);max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:6px 8px" title="${pdfEsc(r.renk || '')}">${pdfEsc(r.renk || '—')}</td>
                 <td style="max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:6px 8px" title="${pdfEsc([urunGoster, urunDesen, urunEbat, r.renk, stokKod].filter(Boolean).join(' · '))}">
                     <span class="dd2-urun" style="font-size:11px;font-weight:500">${pdfEsc(urunGoster)}</span>${stokKod && stokKod !== urunGoster ? `<span class="dd2-kod" style="font-size:9px;color:var(--text3);margin-left:4px">${pdfEsc(stokKod)}</span>` : ''}
-                    ${(urunDesen || urunEbat) ? `<div class="dd2-desen" style="font-size:9.5px;color:var(--text2);overflow:hidden;text-overflow:ellipsis">${[urunDesen ? 'Desen: ' + pdfEsc(urunDesen) : '', urunEbat ? 'Ebat: ' + pdfEsc(urunEbat) : ''].filter(Boolean).join(' · ')}</div>` : ''}
+                    ${(urunDesen || urunEbat) ? `<div class="dd2-desen" style="font-size:9.5px;color:var(--text2);overflow:hidden;text-overflow:ellipsis">${[urunDesen ? 'Desen: ' + pdfEsc(urunDesen) : '', urunEbat ? 'Ebat: ' + pdfEsc(urunEbat) : ''].filter(Boolean).join(' · ')}</div>` : ''}${r.boya ? `<div class="dd2-boyali" style="font-size:9.5px;color:#8b5cf6;overflow:hidden;text-overflow:ellipsis" title="${pdfEsc(dokumaDepoBoyaliEtiketMetni(r))}">${pdfEsc(dokumaDepoBoyaliEtiketMetni(r))}</div>` : ''}
                 </td>
                 <td class="mono dd2-sayi" style="text-align:right;color:var(--cyan-c);font-size:10px;white-space:nowrap;padding:6px 8px">${mt > 0 ? ddSayi(mt, 0) : '—'}</td>
                 <td class="mono dd2-sayi" style="text-align:right;color:var(--accent2);font-size:10px;white-space:nowrap;padding:6px 8px">${kg > 0 ? ddSayi(kg, 0) : '—'}</td>
                 <td class="mono dd2-sayi" style="text-align:right;color:var(--emerald-c);font-size:10px;white-space:nowrap;padding:6px 8px">${ad > 0 ? ad.toLocaleString('tr-TR') : '—'}</td>
                 <td style="text-align:center;padding:6px 6px">${durumPill}</td>
-                <td style="padding:4px 6px;min-width:0;overflow:hidden">${sevkHucre}${duzeltBtn}</td>
+                <td style="padding:4px 6px;min-width:0;overflow:hidden">${sevkHucre}${tamirBtn}${duzeltBtn}</td>
             </tr>`);
         });
         return out.join('');
@@ -30495,8 +30608,28 @@ async function konfGirisKaydiSil(akisId) {
     }
     const miktar = parseFloat(row.miktar) || 0;
     const ozet = `${row.islem || '—'} · ${row.kalem_ad || '—'} · ${miktar.toLocaleString('tr-TR')} adet`;
+    if (_konfGirisSiliniyor.has(String(akisId))) { erpToast('Bu kayıt için önceki geri alma sürüyor.', 'warning'); return; }
     if (!confirm(`Bu konfeksiyon girişini geri almak istiyor musunuz?\n\n${ozet}\n\nKalem toplamlarından düşülecek.`)) return;
+    if (_konfGirisSiliniyor.has(String(akisId))) return;
+    _konfGirisSiliniyor.add(String(akisId));
+    try { await konfGirisKaydiSilIc(akisId, row, miktar, ozet); }
+    finally { _konfGirisSiliniyor.delete(String(akisId)); }
+}
 
+/* Tek çalışma + kayıt hâlâ duruyor mu (27.11.2026, yıkama fişindeki x2 ile aynı kalıp): geri alma sürerken ikinci dokunuş
+   ya da eski liste kalem toplamından aynı girişi İKİ KEZ düşüyordu (satır en sonda silinir). Şimdi aynı kayıtta ikinci
+   çalışma başlamaz ve düşmeden hemen önce satırın veritabanında durduğu sorulur. */
+const _konfGirisSiliniyor = new Set();
+async function konfGirisKaydiSilIc(akisId, row, miktar, ozet) {
+    {
+        const { data: var1, error: varErr } = await sb.from('siparis_akis').select('id').eq('id', akisId).limit(1);
+        if (varErr) { erpToast('Kayıt okunamadı: ' + varErr.message, 'error'); return; }
+        if (!var1 || !var1.length) {
+            erpToast('Bu giriş zaten geri alınmış — liste yenileniyor.', 'warning');
+            try { await konfLoadIslemLog(konfeksiyonSiparisId); renderKonfeksiyon(); } catch (e) { /* liste sonra tazelenir */ }
+            return;
+        }
+    }
     let j = row.not_json && typeof row.not_json === 'object' ? row.not_json : {};
     if (!Object.keys(j).length) {
         const { data: dbRow, error: fetchErr } = await sb.from('siparis_akis').select('notlar').eq('id', akisId).maybeSingle();
@@ -31812,8 +31945,11 @@ function renderInputs() {
                             <option value="HAŞIL">HAŞIL</option>
                             <option value="BÜKÜM">BÜKÜM</option>
                             <option value="BOYAHANE" hidden disabled>BOYAHANE (eski kayıt)</option>
+                            <option value="BOYAHANE_ISI" id="val-cikis-boya-isi" hidden disabled>BOYAHANE (boya işi)</option>
+                            <option value="BOYAHANE_MUSTERI">MÜŞTERİNİN BOYAHANESİ</option>
                             <option value="SATIŞ">SATIŞ</option>
                         </select>
+                        <div id="val-cikis-ipucu" style="display:none;font-size:10px;color:var(--text3);margin-top:4px"></div>
                     </div>
                     <div id="wrap-cikis-detay" style="display:none">
                         <label class="pro-label" style="color:var(--rose-c)">Hangi firmaya / kişiye?</label>
@@ -31939,6 +32075,7 @@ function renderInputs() {
 
         notesContainer.innerHTML = '';
         setTimeout(() => depoMiktarBirimDegisti(), 0);
+        if (!isGiris) iplikBoyaIsiSecenekHazirla();   /* "BOYAHANE (boya işi)" seçeneği: yalnız iplik depo ekranında + SQL 32 kuruluyken (E4) */
     }
 
     // --- KUMAŞ DEPO (komuta merkezi) ---
@@ -35116,15 +35253,21 @@ async function handleSave() {
                 cuval_sayisi = Math.round(Math.abs(qty));
             }
             const notRaw = document.getElementById('val-notlar')?.value || '';
-            const cikisYeri = movementType === 'ÇIKIŞ'
+            const cikisSecim = movementType === 'ÇIKIŞ'
                 ? (document.getElementById('val-cikis-yeri')?.value || 'SİMTEKS DOKUMA').trim()
                 : '';
+            /* E4: "BOYAHANE (boya işi)" bu formdan YAZMAZ (seçilince 53'ün teslim penceresi açılır); "MÜŞTERİNİN BOYAHANESİ" = [SEVK_YER:BOYAHANE][BOYAHANE_TESLIM:MUSTERI] — boya işi açılmaz, iplik bize dönmez */
+            if (cikisSecim === 'BOYAHANE_ISI') { erpToast('"BOYAHANE (boya işi)" bu formdan kaydedilmez — açılan "İplik teslimi" penceresinden yapılır.', 'error', 7000); return; }
+            const musteriBoyahane = cikisSecim === 'BOYAHANE_MUSTERI';
+            const cikisYeri = musteriBoyahane ? 'BOYAHANE' : cikisSecim;
             if (movementType === 'ÇIKIŞ' && cikisYeri !== 'SİMTEKS DOKUMA') {
                 const af = (document.getElementById('val-afirma')?.value || '').trim();
                 if (!af) { erpToast('Seçilen birim için firma adı zorunludur (sevkiyat fişi).', 'error'); return; }
             }
-            const sevkYerNotu = movementType === 'ÇIKIŞ' && cikisYeri ? `[SEVK_YER:${cikisYeri}]` : '';
-            const finalNot = [sevkYerNotu, notRaw].filter(Boolean).join('\n').trim();
+            const sevkYerNotu = movementType === 'ÇIKIŞ' && cikisYeri ? `[SEVK_YER:${cikisYeri}]${musteriBoyahane ? '[BOYAHANE_TESLIM:MUSTERI]' : ''}` : '';
+            /* düzenlemede kayıttan gelen Boyahane etiketleri notta kalır — seçime göre yeniden yazıldığı için ayıklanır (iki kez yazılmasın) */
+            const notTemiz = movementType === 'ÇIKIŞ' ? notRaw.replace(/\s*\[SEVK_YER:\s*BOYAHANE\s*\]/gi, '').replace(/\s*\[BOYAHANE_TESLIM:[^\]]*\]/gi, '').trim() : notRaw;
+            const finalNot = [sevkYerNotu, notTemiz].filter(Boolean).join('\n').trim();
             const afirmaVal = document.getElementById('val-afirma')?.value?.toUpperCase() || '';
             const firmaKayit = movementType === 'ÇIKIŞ'
                 ? (cikisYeri === 'SİMTEKS DOKUMA' ? 'SİMTEKS DOKUMA' : afirmaVal)
@@ -36111,7 +36254,7 @@ function buildSiparisOzetIslemOzetiHtml(siparis) {
         : [];
     const satirlar = gunluk.length
         ? gunluk.map((r) => {
-            const meta = siparisOpIslemMeta(r.islem);
+            const meta = siparisOpIslemMeta(r.islem, r.not_json);
             const dt = konfParseFlexibleDate(r.ts || r.created_at);
             const dtTxt = dt
                 ? dt.toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
@@ -36252,8 +36395,10 @@ function uaIslemToplamTum(islemRows, kodlar, opts = {}) {
 /* Sipariş durum incelemedeki "Fasonda yapılan işlemler" paneli: fasonTakipDurumPanelHtml (12-fason-konf.js). */
 
 /** Operasyon günlüğü — işlem etiketi / renk / filtre grubu */
-function siparisOpIslemMeta(islem) {
+function siparisOpIslemMeta(islem, notJson) {
     const k = String(islem || '').toUpperCase().replace(/İ/g, 'I');
+    /* E3a: boyahaneye tamire giden kumaş FASON_GELEN satırıdır ama "fasondan geldi" değildir */
+    if (k === 'FASON_GELEN' && notJson && notJson.tip === 'BOYA_TAMIR') return { label: 'Fasondan boyahaneye tamire', grup: 'FASON', renk: '#a855f7', bg: 'rgba(168,85,247,0.14)' };
     const map = {
         KUMAS_GELIS: { label: 'Dokuma depo → Kesim', grup: 'DEPO', renk: '#6366f1', bg: 'rgba(99,102,241,0.14)' },
         DOKUMA_GIRIS: { label: 'Dokuma giriş', grup: 'DOKUMA', renk: '#22d3ee', bg: 'rgba(34,211,238,0.14)' },
@@ -36305,7 +36450,10 @@ function siparisOpIslemMeta(islem) {
 
 function siparisOpMiktarMetin(r) {
     const j = r.not_json || {};
-    const ad = parseInt(r.miktar_adet != null ? r.miktar_adet : (j.adet || j.kesilen_adet || j.sevk_adet || j.gelen_adet || r.miktar), 10);
+    /* fason olayında `miktar` kolonu türün ana alanıdır (metre / kg olabilir) — ana alanı adet değilse adet diye yazılmaz */
+    const fasonTip = String(r.islem || '').startsWith('FASON_') && typeof FASON_TIPLER !== 'undefined' ? FASON_TIPLER[j.tip] : null;
+    const miktarAdet = fasonTip && fasonTip.ana !== 'adet' ? 0 : r.miktar;
+    const ad = parseInt(r.miktar_adet != null ? r.miktar_adet : (j.adet || j.kesilen_adet || j.sevk_adet || j.gelen_adet || miktarAdet), 10);
     const mt = parseFloat(r.miktar_mt != null ? r.miktar_mt : (j.mt || j.metre || 0));
     const kg = parseFloat(r.miktar_kg != null ? r.miktar_kg : (j.kg || 0));
     const parts = [];
@@ -36990,7 +37138,7 @@ function buildSiparisDurumIncelemeHtml(siparis, kdKonf, kdDok, islemRows, kdUrun
     ];
     const opRows = gunlukSatirlar.length
         ? gunlukSatirlar.map(r => {
-            const meta = siparisOpIslemMeta(r.islem);
+            const meta = siparisOpIslemMeta(r.islem, r.not_json);
             const dt = konfParseFlexibleDate(r.ts || r.created_at);
             const dtTxt = dt
                 ? dt.toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
@@ -37126,8 +37274,11 @@ async function siparisDetailModalBaslatDurumTab(siparis, quietRefresh = false) {
     }
 }
 
-function erpNotEtiketleriAyikla(notlar) {
+function erpNotEtiketleriAyikla(notlar, rec) {
     const s = String(notlar || '');
+    /* İplik deposu satırında Boyahane etiketleri (E4): ham etiketler yerine TEK okunur etiket (02 depoIplikBoyaMetni — hareket defteriyle AYNI yazı) */
+    const iplikBoya = rec && depoSatiriIplikMi(rec) ? depoIplikBoyaMetni(rec) : '';
+    let iplikBoyaYazildi = false;
     const etiketler = [];
     const etiketLbl = {
         BIRIM: 'Birim', SEVK_YER: 'Sevkiyat hedefi', KART_ID: 'Kart no', KART_AKTARIM: 'Kart aktarım',
@@ -37149,6 +37300,10 @@ function erpNotEtiketleriAyikla(notlar) {
     while ((m = re.exec(s)) !== null) {
         const key = m[1].toUpperCase();
         if (key === 'IPLIK_LOTS' || key.startsWith('KUMAS_META') || key === 'KART_LOT') continue;
+        if (iplikBoya && /^(BOYA_GRUP|BOYA_HAREKET|BOYA_IADE|BOYA_IS|BOYA_TAMIR|BOYAHANE_TESLIM|SEVK_YER|GELIS_YER)$/.test(key)) {
+            if (!iplikBoyaYazildi) { etiketler.push({ label: 'Boyahane', val: iplikBoya }); iplikBoyaYazildi = true; }
+            continue;
+        }
         if (boyaSatiri) {
             if (key === 'BOYA_GRUP' || key === 'BOYA_IADE' || key === 'SEVK_YER' || key === 'DOKUMA_DEPO_SEVK') continue;
             if (key === 'BOYA_HAREKET') {
@@ -37187,7 +37342,7 @@ function erpKayitDetayNotlarHtml(rec) {
     if (raw == null || String(raw).trim() === '') return '';
     const esc = (x) => typeof pdfEsc === 'function' ? pdfEsc(x) : String(x ?? '');
     const temiz = erpNotlarTemizMetin(raw);
-    const etiketler = erpNotEtiketleriAyikla(raw);
+    const etiketler = erpNotEtiketleriAyikla(raw, rec);
     const meta = typeof kumasMetaAl === 'function' ? kumasMetaAl(rec) : null;
     const metaVar = meta && typeof kumasMetaDegerVarMi === 'function' && kumasMetaDegerVarMi(meta);
     const iplikLots = (rec?.iplik_no || String(rec?.stok_kodu || '').startsWith('IP-'))
@@ -37496,7 +37651,7 @@ async function editRecord() {
 function editRecordAc(i) {
     /* Boyahane teslimi / iadesi (E2, ORTAK kural ortakBoyaSatiriMi): depo formundan düzenlenmez — Boyahane ekranından (kapı satırı + boya hareketi birlikte) */
     if (i && i.notlar != null && !i.sno && !i.desen_kodu && ortakBoyaSatiriMi(i.notlar)) {
-        erpToast('Bu hareket burada düzenlenemez: Boyahane ' + (ortakBoyaIadeMi(i.notlar) ? 'iadesi' : 'teslimi') + ' — Boyahane ekranından düzeltilir.', 'error', 8000);
+        erpToast('Bu hareket burada düzenlenemez: ' + depoBoyaSatirAdi(i.notlar) + ' — Boyahane ekranından düzeltilir.', 'error', 8000);
         return;
     }
     editingId = i.id;
@@ -37734,6 +37889,7 @@ function editRecordAc(i) {
         if (document.getElementById('val-afirma')) document.getElementById('val-afirma').value = i.firma || i.araci_firma || '';
         if (document.getElementById('val-cuval-rengi')) document.getElementById('val-cuval-rengi').value = i.cuval_rengi || '';
         if (i.islem_turu) movementType = i.islem_turu;
+        iplikCikisYeriDoldur(i);   /* E4: iki etiketli satır "MÜŞTERİNİN BOYAHANESİ", etiketsiz eski Boyahane satırı gizli "eski kayıt" seçeneğinde açılır */
         updateIplikPreview();
     } else if (appMode === 'DEPO_HAREKET' && depoKomutaHedef === 'KUMAS') {
         const birim = depoBirimFromNotlar(i.notlar);
@@ -37805,6 +37961,7 @@ function deleteRecordYetkiliMi(item) {
     const { tur, table } = deleteRecordTur(item);
     /* Boyahane teslimi / iadesi (E2): hiçbir yoldan (yönetici dahil) buradan silinmez — Boyahane ekranından */
     if (tur === 'DEPO' && table === 'kumas_stok' && ortakBoyaSatiriMi(item.notlar)) return false;
+    if (tur === 'DEPO' && table === 'iplik_stok' && ortakBoyaSatiriMi(item.notlar)) return false;   /* iplik deposu Boyahane satırı (E4): aynı kural */
     /* kilit: eşi / sayacı olan depo satırı (siparişe bağlı sevk, Dokuma Depo sevki ve stoğa girişi, iplik lot stoğu) ham silinmez */
     if (tur === 'DEPO' && typeof depoHareketDuzeltKurali === 'function' && depoHareketDuzeltKurali({ ...item, _tbl: table }).kilit) return false;
     if (typeof erpIsAdmin === 'function' && erpIsAdmin()) return true;
@@ -37820,7 +37977,11 @@ async function deleteRecord() {
     const yonetici = typeof erpIsAdmin === 'function' && erpIsAdmin();
     /* Boyahane teslimi / iadesi (E2, ORTAK kural ortakBoyaSatiriMi): kapının yazdığı satır — buradan kimseye silinmez (yönetici dahil); kapı satırı, boya hareketini ve grup sayılarını birlikte siler */
     if (tur === 'DEPO' && table === 'kumas_stok' && ortakBoyaSatiriMi(item.notlar)) {
-        erpToast('Bu hareket silinemez: Boyahane ' + (ortakBoyaIadeMi(item.notlar) ? 'iadesi' : 'teslimi') + ' — Boyahane ekranından silinir.', 'error', 8000);
+        erpToast('Bu hareket silinemez: ' + depoBoyaSatirAdi(item.notlar) + ' — Boyahane ekranından silinir.', 'error', 8000);
+        return;
+    }
+    if (tur === 'DEPO' && table === 'iplik_stok' && ortakBoyaSatiriMi(item.notlar)) {   /* iplik deposu Boyahane satırı (E4): kapının yazdığı satır — buradan kimseye silinmez (yönetici dahil) */
+        erpToast('Bu hareket silinemez: ' + depoBoyaSatirAdi(item.notlar) + ' — Boyahane ekranından silinir.', 'error', 8000);
         return;
     }
 
@@ -38406,9 +38567,21 @@ function checkKumasExit(el) {
 }
 
 // --- İPLİK ÇIKIŞ KONTROLÜ ---
-function checkIplikExit(el) {
+function checkIplikExit(el, sessiz) {
     const wrap = document.getElementById('wrap-cikis-detay');
     if (!wrap) return;
+    if (el.value === 'BOYAHANE_ISI') {   /* HİÇBİR ŞEY yazılmaz: seçim geri alınır, 53'ün "İplik teslimi" penceresi açılır (E4) */
+        el.value = el.dataset.onceki || 'SİMTEKS DOKUMA';
+        iplikBoyaIsiPencereAc();
+        return;
+    }
+    el.dataset.onceki = el.value;
+    const ipucu = document.getElementById('val-cikis-ipucu');
+    if (ipucu) {
+        const mus = el.value === 'BOYAHANE_MUSTERI';
+        ipucu.textContent = mus ? 'Müşterinin kendi boyahanesine gönderim — boya işi açılmaz, iplik bize dönmez.' : '';
+        ipucu.style.display = mus ? 'block' : 'none';
+    }
     if (el.value !== 'SİMTEKS DOKUMA') {
         wrap.style.display = 'block';
         const firmaInput = document.getElementById('val-afirma');
@@ -38416,21 +38589,48 @@ function checkIplikExit(el) {
            çoğalmasın (22.10.2026; Çözgücü / Bükümcü hesabı firma adından toplanır). Yalnız öneri, serbest yazı kalır. */
         const dl = document.getElementById('val-afirma-liste');
         if (dl) {
-            const etiket = '[SEVK_YER:' + el.value + ']';
+            const etiket = '[SEVK_YER:' + (el.value === 'BOYAHANE_MUSTERI' ? 'BOYAHANE' : el.value) + ']';
             const say = new Map();
             (dataCache.iplik_stok || []).forEach(r => {
-                if (!String(r.notlar || '').includes(etiket)) return;
+                if (!String(r.notlar || '').includes(etiket) || ortakBoyaSatiriMi(r.notlar)) return;   /* kapının Boyahane satırları (Simteks'in kendi boyahaneleri) öneri sayılmaz */
                 const ad = String(r.araci_firma || '').trim().toLocaleUpperCase('tr-TR');
                 if (ad) say.set(ad, (say.get(ad) || 0) + 1);
             });
             dl.innerHTML = [...say.entries()].sort((a, b) => b[1] - a[1]).map(([ad]) => `<option value="${pdfEsc(ad)}"></option>`).join('');
         }
-        if (firmaInput) firmaInput.focus();
+        if (firmaInput && !sessiz) firmaInput.focus();
     } else {
         wrap.style.display = 'none';
         const firmaInput = document.getElementById('val-afirma');
         if (firmaInput) firmaInput.value = '';
     }
+}
+/* E4 (53): "BOYAHANE (boya işi)" seçeneği — iplik çıkış formu fiilen Sevkiyat → İplik'te açılır (depo ekranları giriş-only), bu yüzden orada da görünür (Opus kararı 02.12, P5 bulgusu); yalnız yeni kayıtta, SQL 32 kuruluyken ve D3 yetkili kullanıcıya (BOYA_TAKIP ya da DEPO_HAREKET) — yetkisize HİÇ görünmez; pencere açılırken yetki yine sorulur, asıl denetim kapıda */
+function iplikBoyaIsiSecenekGuncelle() {
+    const o = document.getElementById('val-cikis-boya-isi');
+    if (!o) return;
+    const goster = !editingId && ((appMode === 'SEVKIYAT' && sevkiyatMerkezGrup === 'IPLIK') || appMode === 'DEPO_HAREKET' || appMode === 'IPLIK') && typeof boyaIplikDepoKipiAcik === 'function' && boyaIplikDepoKipiAcik() && typeof boyaIplikDepoYetkiliMi === 'function' && boyaIplikDepoYetkiliMi();
+    o.hidden = !goster;
+    o.disabled = !goster;
+}
+function iplikBoyaIsiSecenekHazirla() {
+    iplikBoyaIsiSecenekGuncelle();
+    if (typeof boyaIplikDepoKipiBekle === 'function') boyaIplikDepoKipiBekle().then(iplikBoyaIsiSecenekGuncelle).catch(() => {});
+}
+function iplikBoyaIsiPencereAc() {
+    const kod = String(document.getElementById('val-stok-kodu')?.value || '').trim();
+    if (!kod) { erpToast('Önce iplik seçin — boya işi teslimi seçili iplikten açılır.', 'error', 5000); return; }
+    if (typeof boyaIplikTeslimAc !== 'function') return;
+    boyaIplikTeslimAc({ stokKodu: kod, lotNo: String(document.getElementById('val-lot')?.value || '').trim() });
+}
+/** Düzenleme: Boyahane etiketli iplik satırının çıkış yeri seçimi (etiket yoksa dokunulmaz) */
+function iplikCikisYeriDoldur(i) {
+    const sel = document.getElementById('val-cikis-yeri');
+    if (!sel) return;
+    const n = String((i && i.notlar) || '');
+    if (!/\[SEVK_YER:\s*BOYAHANE\s*\]/i.test(n)) return;
+    sel.value = /\[BOYAHANE_TESLIM:\s*MUSTERI\s*\]/i.test(n) ? 'BOYAHANE_MUSTERI' : 'BOYAHANE';
+    checkIplikExit(sel, true);
 }
 
 // --- İPLİK ARAMA (YENİ SİSTEM) — lot bazlı, depo ile aynı bakiye ---
@@ -43328,7 +43528,7 @@ function depoHareketDuzeltKurali(row) {
        buradan ham değiştirmez / silmez). Eski [FASON:…] bağlı Boyahane sevkleri (etiketsiz) ve SP747'nin iki satırı BU kurala girmez — eski yollarında kalır. */
     if (ortakBoyaSatiriMi(row.notlar)) {
         return { duzelt: false, sil: false, sadeceMetin: false, kilit: true, boya: true,
-            neden: (ortakBoyaIadeMi(row.notlar) ? 'Boyahane iadesi' : 'Boyahane teslimi') + ' — Boyahane ekranından düzeltilir / silinir (Dokuma Depo / Genel Depo kalanı ve boya işi birlikte değişir)' };
+            neden: depoBoyaSatirAdi(row.notlar) + ' — Boyahane ekranından düzeltilir / silinir (' + (depoSatiriIplikMi(row) ? 'iplik deposu bakiyesi' : 'Dokuma Depo / Genel Depo kalanı') + ' ve boya işi birlikte değişir)' };
     }
     const yonetici = depoYoneticiMi();
     /* Dokuma Depo sevk defteri ([DD_V2]) — 13.10.2026 kullanıcı kararı: Konfeksiyon sevki alanda çalışan herkesin
@@ -44088,12 +44288,20 @@ async function depoDokumaKalemDurum(sid, ki, haricId) {
     const [kd, def] = await Promise.all([
         sbKdGet(sid, 'KD_DOKUMA', true),
         sb.from('kumas_stok').select('id,siparis_id,kalem_idx,miktar_mt,miktar_kg,cuval_sayisi')
-            .like('notlar', '%' + ortakDepoSevkEtiket() + '%').eq('siparis_id', sid).eq('kalem_idx', ki)
+            .like('notlar', '%' + ortakDepoSevkEtiket() + '%').not('notlar', 'like', '%' + ortakDepoBoyaliEtiket() + '%').eq('siparis_id', sid).eq('kalem_idx', ki)
     ]);
     if (def.error) throw def.error;
     const giris = ortakDepoKalemGiris(((kd && kd.urunler) || {})[ki], ortakDepoBaslangicMs());
     const diger = ortakDepoDefterTopla((def.data || []).filter(r => String(r.id) !== String(haricId))).get(`${sid}|${ki}`) || { mt: 0, kg: 0, ad: 0 };
     return { giris, diger };
+}
+/** Boyalı sevk satırının kovası (Boyahane E3b): aynı kalem + boya işi + parti + kalite — bu satır hariç giren − çıkan (ORTAK kural). */
+async function depoDokumaKovaDurum(sid, ki, boya, haricId) {
+    const { data, error } = await sb.from('kumas_stok').select('id,siparis_id,kalem_idx,miktar_mt,miktar_kg,top_sayisi,notlar,firma,kumas_rengi,parti_no,created_at')
+        .like('notlar', '%' + ortakDepoBoyaliEtiket() + '%').eq('siparis_id', sid).eq('kalem_idx', ki);
+    if (error) throw error;
+    const k = ortakDepoBoyaliTopla((data || []).filter(r => String(r.id) !== String(haricId))).get(ortakDepoBoyaliAnahtar(sid, ki, boya.isId, boya.parti, boya.k2));
+    return k ? { mt: k.kalan.mt, kg: k.kalan.kg, ad: 0 } : { mt: 0, kg: 0, ad: 0 };
 }
 /** Stok kodunun Simteks bakiyesi (yüklü hareketlerden; siparişe bağlı satır sayılmaz) — eksiye düşme uyarısı için. */
 function depoDokumaStokNet(kod) {
@@ -44126,9 +44334,25 @@ async function depoDokumaSevkPlan(taze, dd, yeni) {
     const fark = { mt: y3(hedef.mt - eski.mt), kg: y3(hedef.kg - eski.kg), ad: hedef.ad - eski.ad };
     const plan = { eski, yeni, fark, satirlar: [], uyarilar: [], hata: '', sayac: null, giris: null, fason: null };
 
-    /* 1) Dokuma Depo: yeni miktar depodaki kalanı aşamaz; kalan önce → sonra */
-    const { giris, diger } = await depoDokumaKalemDurum(dd.sid, dd.ki, taze.id);
-    if (giris) {
+    /* 1) Dokuma Depo: yeni miktar depodaki kalanı aşamaz; kalan önce → sonra.
+       Boyalı sevk satırı (E3b) ham kalana değil kendi boyalı kovasına bakar. */
+    const boya = ortakDepoBoyaliOku(taze.notlar);
+    const { giris, diger } = boya ? { giris: null, diger: null } : await depoDokumaKalemDurum(dd.sid, dd.ki, taze.id);
+    if (boya) {
+        const parti = boya.parti ? `parti ${boya.parti}` : 'partisiz';
+        if (yeni && yeni.ad > 0) { plan.hata = 'Boyalı kumaşta adet tutulmaz — metre / kg düzeltin.'; return plan; }
+        if (yeni && !(yeni.mt > 0)) { plan.hata = 'Boyalı kumaş sevkinde metre zorunlu — sevki tamamen kaldırmak için "Sevki geri al" deyin.'; return plan; }
+        const bos = await depoDokumaKovaDurum(dd.sid, dd.ki, boya, taze.id);   /* bu sevk hiç olmasaydı kovada */
+        if (yeni) {
+            const ust = { mt: Math.max(eski.mt, bos.mt), kg: Math.max(eski.kg, bos.kg), ad: 0 };
+            if (yeni.mt > ust.mt + 0.001 || yeni.kg > ust.kg + 0.001) {
+                plan.hata = `Boyalı depoda (${parti}) bu kadar mal yok — bu sevk en çok ${depoDokumaMiktarMetin(ust)} olabilir.`;
+                return plan;
+            }
+        }
+        const kal = (m) => depoDokumaMiktarMetin({ mt: Math.max(0, y3(bos.mt - m.mt)), kg: Math.max(0, y3(bos.kg - m.kg)), ad: 0 });
+        plan.satirlar.push(`Dokuma Depo boyalı kumaşta (${parti}) kalan: ${kal(eski)} → ${kal(hedef)}`);
+    } else if (giris) {
         const dz = giris.dus || { mt: 0, kg: 0, ad: 0 };   /* admin depo düzeltmesi (30 ortakDepoDuzeltToplam) — depodan düşülmüş mal sevk edilemez */
         const bos = { mt: y3(giris.mt - diger.mt - dz.mt), kg: y3(giris.kg - diger.kg - dz.kg), ad: giris.ad - diger.ad - dz.ad };   /* bu sevk hiç olmasaydı depodaki */
         if (yeni) {
@@ -44837,6 +45061,10 @@ const FASON_TIPLER = {
                    alanlar: ['tarih', 'firma', 'fis_no', 'kumas_kodu', 'kumas_ad', 'lot_no', 'mt', 'kg', 'top', 'not'], zorunlu: ['mt'] },
     AKS_IADE:    { alan: 'KONF', islem: 'FASON_GELEN', ad: 'Artan aksesuar geri geldi', dugme: 'Aksesuar iadesi', ikon: '↩️', renk: '#c084fc', ana: 'adet',
                    alanlar: ['tarih', 'firma', 'fis_no', 'aks_key', 'adet', 'not'], zorunlu: ['aks_key', 'adet'] },
+    /* Fasondaki boyalı kumaş boyahaneye tamire gitti (E3a): olayı yalnız Boyahane kapısı yazar (SQL 31) — düğmesi yok, burada yalnız okunur.
+       Gönderilen kumaşı EKSİLTİR; iade, gelen ürün, fire, hakediş değildir (fasonIsOzet · 20 fasonAgacOzet · 29 kumasPlaniKonfeksiyona). */
+    BOYA_TAMIR:  { alan: 'KONF', islem: 'FASON_GELEN', ad: 'Boyahaneye tamire gitti', ikon: '🎨', renk: '#a855f7', ana: 'mt',
+                   alanlar: ['tarih', 'firma', 'mt', 'kg', 'top', 'not'], zorunlu: ['mt'] },
     /* Fason ağacı, sipariş kapama: fasonda kalan malzeme fire sayılır (depo zaten gönderimde düştü; cariye yazılmaz) */
     KUMAS_FIRE:  { alan: 'KONF', islem: 'FASON_FIRE', ad: 'Fasonda kalan kumaş fire sayıldı', dugme: 'Kumaş fire', ikon: '🗑️', renk: '#94a3b8', ana: 'mt',
                    alanlar: ['tarih', 'firma', 'agac_malzeme', 'mt', 'not'], zorunlu: ['agac_malzeme', 'mt'] },
@@ -44910,6 +45138,8 @@ const FASON_ALAN = {
        iplik = kg × (1 − haşıl %); yalnız C| formunda (fasonHareketAlanlari) */
     hasil_pct: { ad: 'Haşıl payı (%)', tip: 'num', step: '0.1' },
 };
+/* Boyahane kapısının olaya yazdığı iz alanları (SQL 31): form alanı değildir, fasonDurum harekete aynen taşır */
+const FASON_BOYA_ALAN = ['kaynak', 'boya_hareket', 'boya_is', 'boya_grup', 'boya_firma', 'parti', 'k2_mt'];
 /* Föy / iş tanımı / bilgi alanları (FASON_FOY olayları). fiyat:true → yalnız fiyat yetkisine */
 const FASON_FOY_ALAN = {
     foy: [
@@ -45204,8 +45434,11 @@ function fasonDurum() {
             olay.h = h;
         } else {
             if (!n.fgid || hareketler.has(n.fgid) || !FASON_TIPLER[n.tip]) return;   /* aynı kimlik ikinci kez sayılmaz */
+            const boya = {};
+            FASON_BOYA_ALAN.forEach(a => { if (n[a] != null && n[a] !== '') boya[a] = n[a]; });
+            /* fasonAlanlar sonra yayılır: k2_mt gibi form alanı da olanlar sayı olarak kalır */
             const h = { fgid: n.fgid, tip: n.tip, alan: n.alan || FASON_TIPLER[n.tip].alan, anahtar: n.anahtar || '', isId: n.is_id || 'ana',
-                sid: String(r.siparis_id ?? ''), ...fasonAlanlar(n), depo: n.depo || null, toplu: n.toplu_id || '',
+                sid: String(r.siparis_id ?? ''), ...boya, ...fasonAlanlar(n), depo: n.depo || null, toplu: n.toplu_id || '',
                 user: olay.user, ts: olay.ts, ikiz: !!n.ikiz_onaylandi, gecmis: [], silindi: null, akisId: r.id, yerel: !!r._yerel };
             hareketler.set(n.fgid, h);
             if (h.anahtar) {
@@ -45303,6 +45536,14 @@ function fasonIsler(anahtar) {
 function fasonIsFiyati(anahtar, isId, varsayilan) {
     return typeof fasonFiyatIsOku === 'function' ? fasonFiyatIsOku(anahtar, isId, varsayilan) : {};
 }
+/** Hareketin yazılacağı iş — TEK kural (A| ve K| aynı): istenen iş → firması eşleşen canlı iş → ilk canlı iş → 'ana'.
+ *  Kaynak anahtarın birleşmiş FASON_FOY 'is' kayıtları (silinmemiş; fasonIsler) — Boyahane kapısı is_id'yi aynı kayıtlardan doğrular.
+ *  Çağıranlar: ağaç toplu gönderimi (20) · boyahaneden fasona dönüş / fasondan tamir (54). */
+function fasonAgacIsSec(anahtar, firma, isId) {
+    const isler = fasonIsler(anahtar);
+    const is = isler.find(x => x.id === isId) || isler.find(x => fasonFirmaKey(x.firma) === fasonFirmaKey(firma)) || isler[0];
+    return is ? is.id : 'ana';
+}
 function fasonIsAd(is) {
     const liste = [...FASON_KONF_ISLEMLER, ...FASON_DOKUMA_ISLEMLER];
     const t = String(is.turler || '').split(',').filter(Boolean).map(x => fasonSecenekAd(liste, x));
@@ -45310,7 +45551,7 @@ function fasonIsAd(is) {
 }
 /* İş özeti: hareketleri tipine göre toplar */
 function fasonIsOzet(anahtar, isId) {
-    const o = { kumasMt: 0, kumasKg: 0, iadeMt: 0, urunGiden: 0, aks: {}, aksIade: {}, tamir: 0, gelenA: 0, gelenH: 0, tgA: 0, tgH: 0,
+    const o = { kumasMt: 0, kumasKg: 0, boyahaneden: 0, iadeMt: 0, urunGiden: 0, aks: {}, aksIade: {}, tamir: 0, gelenA: 0, gelenH: 0, tgA: 0, tgH: 0,
         iplikC: 0, iplikA: 0, iadeC: 0, iadeA: 0, leventGiden: 0, leventGelen: 0, leventGelenKg: 0,
         hamMt: 0, hamKg: 0, hamTop: 0, hamK2: 0, enW: 0, enM: 0, grW: 0, grM: 0, hpW: 0, hpM: 0, kontroller: [], sonTarih: '', hareketSay: 0,
         /* Fason dokuma raporları (21.10.2026): çözgü / haşıl / levent geçişi toplamları, sayım = iplik başına son sayım */
@@ -45320,7 +45561,9 @@ function fasonIsOzet(anahtar, isId) {
         o.hareketSay++;
         if (String(h.tarih) > o.sonTarih) o.sonTarih = String(h.tarih);
         switch (h.tip) {
-            case 'KUMAS': o.kumasMt += h.mt; o.kumasKg += h.kg; break;
+            case 'KUMAS': o.kumasMt += h.mt; o.kumasKg += h.kg; if (h.kaynak === 'BOYAHANE') o.boyahaneden += h.mt; break;
+            /* boyahaneye tamire giden: gönderilenden düşer (iade DEĞİL); boyahaneden gelen net de azalır */
+            case 'BOYA_TAMIR': o.kumasMt -= h.mt; o.kumasKg -= h.kg; o.boyahaneden -= h.mt; break;
             case 'IADE': o.iadeMt += h.mt; break;
             case 'URUN': o.urunGiden += h.adet; break;
             case 'AKSESUAR': o.aks[h.aks_key] = (o.aks[h.aks_key] || 0) + h.adet; break;
@@ -45351,6 +45594,7 @@ function fasonIsOzet(anahtar, isId) {
             }
         }
     });
+    ['kumasMt', 'kumasKg', 'boyahaneden'].forEach(a => { o[a] = Math.round(o[a] * 100) / 100; });   /* çıkarma kalıntısı kalmasın */
     o.gelenS = o.gelenA + o.tgA;                          /* sağlam gelen (tamirden dönen dahil) */
     o.hataliNet = Math.max(0, o.gelenH - o.tamir + o.tgH);  /* elimizdeki hatalı */
     o.tamirde = Math.max(0, o.tamir - o.tgA - o.tgH);
@@ -45483,7 +45727,8 @@ function fasonOlaySatir(baglam, islem, kalemAd, miktar, n) {
 async function fasonKapiYaz(parcalar, depo) {
     if (!Array.isArray(parcalar) || !parcalar.length) return { ok: false, hata: 'Yazılacak olay yok.' };
     const y = await yapiFasonYaz(parcalar.map((p) => p.satir), depo || [], null);
-    if (!y.ok) return { ok: false, hata: y.hata };
+    /* kapının boyahane reddi (SQL 31). Metin burada: 38 yapiFasonHataMetni tabletlerin ortak bloğunda (E3a tabletlere dokunmaz) */
+    if (!y.ok) return { ok: false, hata: (y.cevap && (y.cevap.err === 'boyahane' || y.cevap.neden === 'boyahane')) ? FASON_BOYA_UYARI : y.hata };
     const simdi = new Date().toISOString();
     parcalar.forEach((p, i) => {
         const n = p.n;
@@ -45562,6 +45807,17 @@ function fasonDokumaDepoSevkiMi(h) {
     return (dataCache.kumas_stok || []).some(r => { const n = String(r.notlar || ''); return n.includes(iz) && n.includes(etiket); });
 }
 const FASON_DOKUMA_DEPO_UYARI = 'Bu gönderim bir Dokuma Depo sevkidir — miktarı ve silmesi Dokuma Depo ekranındaki "Sevk edilenler" listesinden (✎, yönetici) yapılır; mal Dokuma Depo’ya oradan döner, boya işi de birlikte düzelir.';
+/** Boyahane kaynaklı olay (boyahaneden fasona dönüş / fasondan boyahaneye tamir): fason ekranından düzeltilmez / silinmez (yönetici dahil;
+ *  kapı da reddeder, SQL 31) — Boyahane ekranındaki dönüş / tamir satırı düzeltilince fason kaydı da tek işlemde yenilenir. */
+function fasonBoyaDonusuMu(h) { return !!h && (h.kaynak === 'BOYAHANE' || !!h.boya_hareket); }
+const FASON_BOYA_UYARI = 'Bu kayıt Boyahane’den geliyor — Boyahane ekranından düzeltilir.';
+/** Hareket listesi rozeti — yalnız olayın kendi alanlarından (iş no kapının yazdığı notta; boya tablolarına istek yok). */
+function fasonBoyaRozetMetni(h) {
+    if (!fasonBoyaDonusuMu(h)) return '';
+    const no = (String(h.not || '').match(/BI-\d{4}-\d+/) || [])[0] || '';
+    if (h.tip === 'BOYA_TAMIR') return ['🎨 Boyahaneye tamire', no].filter(Boolean).join(' · ');
+    return ['🎨 Boyahaneden', no, h.parti ? 'parti ' + h.parti : ''].filter(Boolean).join(' · ');
+}
 /** Düzeltme / silmenin depo ters kayıtları — yazmaz: [{ tablo, satir }] (kapıya giden satırlar, 38 yapiFasonYaz). */
 function fasonDepoDuzeltmeSatirlari(baglam, firma, fgid, eskiEtki, yeniEtki, aciklama) {
     const ters = (e) => ({ ...e, mt: -e.mt, kg: -e.kg, top: -e.top });
@@ -45717,6 +45973,7 @@ async function fasonHareketFormAc(anahtar, tip, fgid, isId, firmaHazir) {
     if (fasonAnahtarKapaliMi(b)) { erpToast(FASON_DOKUMA_KAPALI_UYARI, 'error', 7000); return; }
     const h = fgid ? fasonDurum().hareketler.get(fgid) : null;
     if (fgid && (!h || h.silindi)) { erpToast('Hareket bulunamadı ya da silinmiş.', 'error'); return; }
+    if (fasonBoyaDonusuMu(h)) { erpToast(FASON_BOYA_UYARI, 'error', 7000); return; }
     if (t.depo && typeof erpSyncAllDataBekle === 'function') {
         const tablo = t.depo.startsWith('IPLIK') ? 'iplik_stok' : 'kumas_stok';
         if (!(dataCache[tablo] || []).length) { try { await erpSyncAllDataBekle({ silent: true, tables: [tablo], light: true }); } catch (e) {} }
@@ -45922,6 +46179,7 @@ async function fasonHareketDuzeltKaydet(ctx, b, v) {
         try { await fasonAkisYukle(true); } catch (e) {}
         const h = fasonDurum().hareketler.get(ctx.fgid);
         if (!h || h.silindi) { erpToast('Bu hareket bu arada silinmiş.', 'error', 6000); _fasonMesgul = false; fasonPencereKapat(); fasonEkranYenile(); return; }
+        if (fasonBoyaDonusuMu(h)) { erpToast(FASON_BOYA_UYARI, 'error', 7000); return; }
         const eski = {}, yeni = {};
         Object.keys(v).forEach(a => {
             const ev = FASON_SAYI_ALANLARI.includes(a) ? fasonTakipNum(h[a], 2) : String(h[a] ?? '');
@@ -45964,6 +46222,7 @@ async function fasonHareketSil() {
     if (fasonAnahtarKapaliMi(b)) { erpToast(FASON_DOKUMA_KAPALI_UYARI, 'error', 7000); return; }
     const h0 = fasonDurum().hareketler.get(ctx.fgid);
     if (!h0) return;
+    if (fasonBoyaDonusuMu(h0)) { erpToast(FASON_BOYA_UYARI, 'error', 7000); return; }
     if (fasonDokumaDepoSevkiMi(h0)) { erpToast(FASON_DOKUMA_DEPO_UYARI, 'error', 12000); return; }
     const neden = fasonDeger('fh-neden');
     if (!(await erpAskConfirm(`Bu fason kaydı silinsin mi?\n\n${FASON_TIPLER[h0.tip].ad} · ${fasonHareketMiktarMetin(h0)} · ${fasonTarihYaz(h0.tarih)}\n\n${h0.depo?.dus ? 'Depoya ters kayıt yazılır (depo eski haline döner).\n\n' : ''}Silinen kaydın tam kopyası işlem defterinde kalır.${neden ? `\n\nNeden: ${neden}` : ''}`))) return;
@@ -46258,8 +46517,10 @@ function fasonHareketTabloHtml(hareketler, opt = {}) {
         const t = FASON_TIPLER[h.tip] || {};
         const sil = h.silindi;
         const stil = sil ? 'opacity:.55;text-decoration:line-through' : '';
-        const yaz = fasonYazabilir(h.alan);
+        const boya = fasonBoyaDonusuMu(h);
+        const yaz = fasonYazabilir(h.alan) && !boya;   /* boyahane kaydı: düzelt / sil düğmesi yok */
         const rozet = [
+            boya ? `<span style="font-size:9px;font-weight:700;color:#a855f7" title="Boyahane ekranından düzeltilir">${pdfEsc(fasonBoyaRozetMetni(h))}</span>` : '',
             h.gecmis.length ? `<button type="button" onclick="fasonGecmisToggle(${fasonArg(h.fgid)})" style="border:none;background:none;color:var(--amber-c);font-size:9px;font-weight:700;cursor:pointer;padding:0">✎ ${h.gecmis.length} düzeltme</button>` : '',
             sil ? `<span style="font-size:9px;color:var(--rose-c);font-weight:700">🗑 silindi · ${pdfEsc(sil.user)} · ${fasonZamanYaz(sil.ts)}${sil.neden ? ' · ' + pdfEsc(sil.neden) : ''}</span>` : '',
             h.ikiz ? `<span style="font-size:9px;color:var(--amber-c)" title="Aynı miktar kısa süre önce girilmişti; kullanıcı onayladı">⚠ ikiz onaylı</span>` : '',
@@ -46268,7 +46529,7 @@ function fasonHareketTabloHtml(hareketler, opt = {}) {
         ].filter(Boolean).join(' ');
         const islemler = [
             !sil && typeof opt.ekIslem === 'function' ? opt.ekIslem(h) : '',
-            !sil && t.islem === FASON_ISLEM.GIDEN ? `<button type="button" title="Sevk fişi (PDF)" class="btn-pro btn-ghost-pro" style="padding:2px 7px;font-size:10px" onclick="fasonHareketFisPdf(${fasonArg(h.fgid)})">🖨</button>` : '',
+            !sil && t.islem === FASON_ISLEM.GIDEN && !boya ? `<button type="button" title="Sevk fişi (PDF)" class="btn-pro btn-ghost-pro" style="padding:2px 7px;font-size:10px" onclick="fasonHareketFisPdf(${fasonArg(h.fgid)})">🖨</button>` : '',
             yaz && !sil && !h.yerel ? `<button type="button" title="Düzelt / sil" class="btn-pro btn-ghost-pro" style="padding:2px 7px;font-size:10px" onclick="fasonHareketFormAc(${fasonArg(h.anahtar)},'${h.tip}',${fasonArg(h.fgid)})">✎</button>` : '',
         ].join('');
         const kolon = 8 + (isAdlari.size > 1 ? 1 : 0) + (opt.ekSutun ? 1 : 0);
@@ -46391,6 +46652,7 @@ function fasonImzaHtml(firma) {
 function fasonHareketFisPdf(fgid) {
     const h = fasonDurum().hareketler.get(fgid);
     if (!h) return;
+    if (fasonBoyaDonusuMu(h)) { erpToast('Bu gönderim Boyahane’den doğrudan fasona gitti — Simteks sevk fişi yok.', 'error', 7000); return; }
     const b = fasonBaglam(h.anahtar);
     const t = FASON_TIPLER[h.tip];
     const docNo = h.fis_no || `FS-${String(h.fgid).slice(-8).toUpperCase()}`;
@@ -50100,7 +50362,8 @@ const erpAktifDevirMi = (r) => typeof ortakKesimDevirMi === 'function' && ortakK
 /* BİR İŞLEM = BİR SATIR (14.10.2026; Boyahane 5. + 6. kural E1b / P9): programın aynı işlemde kendiliğinden yazdığı eş satırların ana satırına
    katlanması 20.11.2026'dan beri YALNIZ veritabanında (SQL erp_islem_izi 2. sürüm + sayımda aktif-gunluk-adim/8 ve 26/2 erp_session_aktifler);
    programdaki kopyası eski okumayla birlikte silindi (M10 kalıcı). Aşağıdaki iki yardımcı Günlük İşlemler'de düzeltme / silme izinin Boyahane
-   işlem satırına katlanmasında kullanılır (erpAktifBoyaIzEkAyir — SQL iz CTE'si ile AYNI kural). */
+   işlem satırına katlanmasında kullanılır (erpAktifBoyaIzEkAyir — SQL iz CTE'si ile AYNI kural).
+   7. kural (E3a, SQL 26/4): Boyahane'nin yazdığı fason olayı da işlem satırına katlanır (yalnız veritabanında; programda yalnız eş yazısı). */
 /* boya_iz satırının işlem içi sırası (küçük = ana) — SQL erp_islem_izi_boya_sira ile AYNI tablo (bekçi karşılaştırır); eş yazısının sırası
    (erpAktifBoyaIzEsMetinleri) bundan */
 const ERP_BOYA_IZ_SIRA = [['boya_talimat', null, 1], ['boya_grup', 'GRUP_BITTI', 2], ['boya_hareket', null, 3], ['boya_is', null, 4], ['boya_grup', null, 5],
@@ -50110,26 +50373,34 @@ function erpAktifBoyaIzSira(r) {
     for (const [tablo, islem, sira] of ERP_BOYA_IZ_SIRA) if (t === tablo && (!islem || i === islem)) return sira;
     return 9;
 }
+/* boya_iz satırının depo satırlarının TABLOSU (kumas_stok | iplik_stok) — SQL erp_islem_izi_boya_depo_tablo ile AYNI kural (26/3; bekçi karşılaştırır): sonra.depo_tablo, yoksa
+   once.depo_tablo, yoksa tablo boya_is (RENK_KARTI_AC: renk kartı iplik_stok'ta) → iplik_stok, yoksa kumas_stok (SQL 30 öncesi / depo_tablo'suz eski boya_hareket satırı).
+   Kimlik TABLO İLE eşleşir: kumas_stok id uuid, iplik_stok id sayı — aynı metin farklı tabloda katlanmaz */
+function erpAktifBoyaIzDepoTablo(r) {
+    const al = (o) => (o && typeof o === 'object' && o.depo_tablo != null ? String(o.depo_tablo) : '');
+    return al(r?.sonra) || al(r?.once) || (String(r?.tablo ?? '') === 'boya_is' ? 'iplik_stok' : 'kumas_stok');
+}
+/* depo satırı kümesi: "tablo:kimlik" metinleri (depo_ids sonra ∪ once) */
 function erpAktifBoyaIzDepoKumesi(r) {
-    const k = new Set();
-    [r?.sonra, r?.once].forEach(o => { const l = o && typeof o === 'object' ? o.depo_ids : null; if (Array.isArray(l)) l.forEach(id => k.add(String(id))); });
+    const k = new Set(), tablo = erpAktifBoyaIzDepoTablo(r);
+    [r?.sonra, r?.once].forEach(o => { const l = o && typeof o === 'object' ? o.depo_ids : null; if (Array.isArray(l)) l.forEach(id => k.add(tablo + ':' + String(id))); });
     return k;
 }
 /* zamanca en yakın boya_iz satırı (eşitlikte yeni olan) — depo satırını / izini yazan işlemin satırı */
 function erpAktifBoyaIzEnYakin(adaylar, ms) {
     return adaylar.slice().sort((a, b) => Math.abs(a.ms - ms) - Math.abs(b.ms - ms) || b.ms - a.ms)[0] || null;
 }
-/* Boyahane işlem izi — düzeltme / silme izi (depo_hareket_iz, tablo kumas_stok) de AYNI işlemin satırına katlanır (5. kural; SQL erp_islem_izi 2. sürüm iz CTE'si):
-   izin kişisi boya_iz satırının kişisiyle aynı + kayit_id satırın depo_ids kümesinde + zamanca en yakın. anaSatirlar: erpAktifKayitlariOku çıktısı (boya_iz satırları),
+/* Boyahane işlem izi — düzeltme / silme izi (depo_hareket_iz, tablo kumas_stok | iplik_stok) de AYNI işlemin satırına katlanır (5. kural; SQL erp_islem_izi 2./3. sürüm iz CTE'si):
+   izin kişisi boya_iz satırının kişisiyle aynı + (tablo, kayit_id) satırın depo kümesinde + zamanca en yakın. anaSatirlar: erpAktifKayitlariOku çıktısı (boya_iz satırları),
    ekSatirlar: gunlukEkKaynaklar çıktısı. Dönen: { kalan: listede kalan izler, katlanan: boya_iz satırına katlananlar } — kayıt / hesap yazmaz. */
 function erpAktifBoyaIzEkAyir(anaSatirlar, ekSatirlar) {
     const boya = (anaSatirlar || []).filter(x => x.t === 'boya_iz').map(x => ({ ms: erpZamanMs(x.ts), kisi: erpAktifAdNorm(x.kisi), kume: erpAktifBoyaIzDepoKumesi(x.r) }));
     const kalan = [], katlanan = [];
     (ekSatirlar || []).forEach(x => {
         let ana = null;
-        if (boya.length && x.t === 'depo_hareket_iz' && x.r && x.r.tablo === 'kumas_stok') {
-            const n = erpAktifAdNorm(x.kisi);
-            if (n) ana = erpAktifBoyaIzEnYakin(boya.filter(y => y.kisi === n && y.kume.has(String(x.r.kayit_id))), erpZamanMs(x.ts));
+        if (boya.length && x.t === 'depo_hareket_iz' && x.r && (x.r.tablo === 'kumas_stok' || x.r.tablo === 'iplik_stok')) {
+            const n = erpAktifAdNorm(x.kisi), anahtar = String(x.r.tablo) + ':' + String(x.r.kayit_id);
+            if (n) ana = erpAktifBoyaIzEnYakin(boya.filter(y => y.kisi === n && y.kume.has(anahtar)), erpZamanMs(x.ts));
         }
         (ana ? katlanan : kalan).push(x);
     });
@@ -50141,10 +50412,11 @@ const ERP_BOYA_IZ_ISLEM = {
     IS_AC: 'İş açıldı', IS_DUZELT: 'İş düzeltildi', IS_IPTAL: 'İş iptal edildi', IS_BITTI: 'İş bitti', IS_YENIDEN_AC: 'İş yeniden açıldı', GRUP_DEGIS: 'İşin grubu değişti',
     GRUP_AC: 'Grup açıldı', GRUP_BITTI: 'Grup bitti', GRUP_KAPAT: 'Grup kapandı', GRUP_IPTAL: 'Grup iptal edildi', GRUP_YENIDEN_AC: 'Grup yeniden açıldı',
     RENK_EKLE: 'Renk eklendi', RENK_DUZELT: 'Renk düzeltildi', RENK_KOD_EKLE: 'Renk kodu eklendi', RENK_KOD_SIL: 'Renk kodu silindi', FIRMA_EKLE: 'Firma eklendi',
-    TALIMAT_OLUSTUR: 'Talimat oluşturuldu', TALIMAT_DUZELT: 'Talimat düzeltildi', TALIMAT_IPTAL: 'Talimat iptal edildi'
+    TALIMAT_OLUSTUR: 'Talimat oluşturuldu', TALIMAT_DUZELT: 'Talimat düzeltildi', TALIMAT_IPTAL: 'Talimat iptal edildi',
+    RENK_KARTI_AC: 'Renk kartı açıldı'
 };
 const ERP_BOYA_IZ_HAREKET = { TESLIM: 'Teslim', DIS_TESLIM: 'Dışarıdan teslim', IADE: 'İade', DONUS: 'Dönüş', TAMIR: 'Tamir' };
-const ERP_BOYA_IZ_KAYNAK = { DOKUMA_DEPO: 'Dokuma Depo', GENEL_DEPO: 'Genel Depo', DIS: 'Dışarıdan' };
+const ERP_BOYA_IZ_KAYNAK = { DOKUMA_DEPO: 'Dokuma Depo', GENEL_DEPO: 'Genel Depo', DIS: 'Dışarıdan', IPLIK_DEPO: 'İplik Depo' };
 function erpAktifBoyaIzSatir(r) {
     const s = (x) => String(x ?? '').trim();
     const bir = (...a) => a.map(s).filter(Boolean).join(' · ');
@@ -50157,11 +50429,18 @@ function erpAktifBoyaIzSatir(r) {
         const tur = ERP_BOYA_IZ_HAREKET[s(h.tur)] || erpAktifGuzelAd(h.tur) || 'Hareket';
         const mik = (o) => [sayi(o?.mt, 'm'), sayi(o?.kg, 'kg')].filter(Boolean).join(' ') || '0';
         const kaynak = ERP_BOYA_IZ_KAYNAK[s(h.depo_kaynak)] || '';
-        if (islem === 'HAREKET_EKLE') return { tur: `Boyahane · ${tur}`, ayrinti: bir(h.stok_kodu, mik(h), kaynak) };
-        if (islem === 'HAREKET_DUZELT') return { tur: `Boyahane · ${tur} düzeltildi`, ayrinti: bir(h.stok_kodu, `${mik(once)} → ${mik(sonra)}`, kaynak) };
-        return { tur: `Boyahane · ${tur} silindi`, ayrinti: bir(h.stok_kodu, mik(h), kaynak) };
+        /* E4b (iplik): İplik Depo hareketinde lot da yazılır ("IP-9001 · lot L1 · 12 kg · İplik Depo"); kumaş hareketlerinin yazısı DEĞİŞMEZ */
+        const lot = s(h.depo_kaynak) === 'IPLIK_DEPO' && s(h.lot_no) ? `lot ${s(h.lot_no)}` : '';
+        if (islem === 'HAREKET_EKLE') return { tur: `Boyahane · ${tur}`, ayrinti: bir(h.stok_kodu, lot, mik(h), kaynak) };
+        if (islem === 'HAREKET_DUZELT') return { tur: `Boyahane · ${tur} düzeltildi`, ayrinti: bir(h.stok_kodu, lot, `${mik(once)} → ${mik(sonra)}`, kaynak) };
+        return { tur: `Boyahane · ${tur} silindi`, ayrinti: bir(h.stok_kodu, lot, mik(h), kaynak) };
     }
     const g = sonra || once || {};
+    /* E4b: iplik işine renk kartı (RENK_KARTI_AC, tablo boya_is): yeni kart açıldıysa sonra.depo_ids doludur ("Renk kartı açıldı"), var olan karta bağlandıysa değildir ("Renk kartı bağlandı") */
+    if (islem === 'RENK_KARTI_AC') {
+        const yeni = Array.isArray(g.depo_ids) && g.depo_ids.length > 0;
+        return { tur: `Boyahane · ${yeni ? 'Renk kartı açıldı' : 'Renk kartı bağlandı'}`, ayrinti: bir(g.no, g.renk_kart) };
+    }
     /* iş açarken yeni renk / renk kodu da açılıyorsa kapı onlar için ayrı IS_AC satırı yazar (tablo boya_renk / boya_renk_kod) — "İş açıldı" ile karışmasın */
     const isAcYan = (islem === 'IS_AC' || islem === 'RENK_EKLE') ? { boya_renk: 'Renk eklendi', boya_renk_kod: 'Renk kodu eklendi' }[s(r?.tablo)] : '';
     const etiket = isAcYan || ERP_BOYA_IZ_ISLEM[islem] || erpAktifGuzelAd(islem) || 'İşlem';
@@ -50175,7 +50454,20 @@ function erpAktifBoyaIzEsMetinleri(esler, anaR) {
     const anaTur = anaR ? erpAktifBoyaIzSatir(anaR).tur : '';
     return (esler || []).filter(e => e.t === 'boya_iz')
         .sort((a, b) => erpAktifBoyaIzSira(a.r) - erpAktifBoyaIzSira(b.r) || Number(a.r.id) - Number(b.r.id))
-        .map(e => { const s = erpAktifBoyaIzSatir(e.r); return (s.tur === anaTur ? [s.ayrinti] : [s.tur.replace(/^Boyahane · /, ''), s.ayrinti]).filter(Boolean).join(' · '); });
+        .map(e => { const s = erpAktifBoyaIzSatir(e.r); return (s.tur === anaTur ? [s.ayrinti] : [s.tur.replace(/^Boyahane · /, ''), s.ayrinti]).filter(Boolean).join(' · '); })
+        .concat((esler || []).filter(e => e.t === 'siparis_akis').sort((a, b) => Number(a.r.id) - Number(b.r.id)).map(erpAktifBoyaFasonEsMetni).filter(Boolean));
+}
+/* 7. kuralın eş yazısı (E3a, SQL 26/4): Boyahane işleminin aynı anda yazdığı fason olayı (notlarında boya_hareket) işlem satırının ayrıntısına eklenir; sipariş no kapının
+   verdiği sno'dan (olay ayrı satır değilken de aranabilsin). Boyahane damgası olmayan işlem defteri eşi (Kesim önü, sevk sayacı) yazı eklemez. */
+function erpAktifBoyaFasonEsMetni(e) {
+    let o = null;
+    try { o = JSON.parse(e.r?.notlar); } catch (x) {}
+    if (!o || o.boya_hareket == null) return '';
+    const islem = String(e.r?.islem || '');
+    if (islem === 'FASON_SIL') return 'Fason kaydı silindi';
+    const ad = islem === 'FASON_GIDEN' ? 'Fasona kumaş gönderimi' : o.tip === 'BOYA_TAMIR' ? 'Fasondan boyahaneye tamire' : '';
+    const sayi = (n, b) => { const v = Number(n); return Number.isFinite(v) && v ? `${Math.abs(v).toLocaleString('tr-TR', { maximumFractionDigits: 2 })} ${b}` : ''; };
+    return ad ? [ad, e.sno, o.firma, sayi(o.mt, 'm') || sayi(o.kg, 'kg')].filter(Boolean).join(' · ') : '';
 }
 const erpAktifGuzelAd = (x) => {
     const t = String(x ?? '').trim().replace(/_/g, ' ').toLocaleLowerCase('tr-TR');
@@ -51361,7 +51653,7 @@ function fasonAgacOzet(sid) {
     const mB = new Map();
     const mb = (id) => {
         const key = ag.malzemeMap.has(id) ? id : '—';
-        if (!mB.has(key)) mB.set(key, { id: key, malzeme: ag.malzemeMap.get(key) || null, ihtiyac: 0, kullanilan: 0, giden: 0, iade: 0, fire: 0, kalemSay: 0, firmalar: new Map() });
+        if (!mB.has(key)) mB.set(key, { id: key, malzeme: ag.malzemeMap.get(key) || null, ihtiyac: 0, kullanilan: 0, giden: 0, boyahaneden: 0, iade: 0, fire: 0, kalemSay: 0, firmalar: new Map() });
         return mB.get(key);
     };
     const mf = (b, firma) => {
@@ -51425,19 +51717,23 @@ function fasonAgacOzet(sid) {
             isPlan: new Map(kapsayan.map(is => [is.id, kapsam.get(is.id).get(s.id)])) };
     });
     /* Gönderim / iade / fire: kumaş metre, aksesuar adet alanında (aksesuarın birimi m ise metre) */
-    const HAREKET_ALAN = { KUMAS: ['giden', 'mt'], IADE: ['iade', 'mt'], AKSESUAR: ['giden', 'adet'], AKS_IADE: ['iade', 'adet'], KUMAS_FIRE: ['fire', 'mt'], AKS_FIRE: ['fire', 'adet'] };
+    /* [toplam, olay alanı, işaret]. BOYA_TAMIR (E3a): boyahaneye tamire giden kumaş gönderilenden DÜŞER (iade değil).
+       boyahaneden = gönderilenin boyahaneden gelen net kısmı — aynı döngüde (47 kapama raporu yalnız gösterir). */
+    const HAREKET_ALAN = { KUMAS: ['giden', 'mt'], BOYA_TAMIR: ['giden', 'mt', -1], IADE: ['iade', 'mt'], AKSESUAR: ['giden', 'adet'], AKS_IADE: ['iade', 'adet'], KUMAS_FIRE: ['fire', 'mt'], AKS_FIRE: ['fire', 'adet'] };
     const isFirma = new Map(isler.map(is => [is.id, is.firma]));
     hs.forEach(h => {
         const a = HAREKET_ALAN[h.tip];
         if (!a) return;
-        const b = mb(h.agac_malzeme), v = h[a[1]] || 0;
+        const b = mb(h.agac_malzeme), v = (a[2] || 1) * (h[a[1]] || 0);
         b[a[0]] += v;
+        if (a[0] === 'giden' && h.kaynak === 'BOYAHANE') b.boyahaneden += v;
         mf(b, h.firma || isFirma.get(h.isId) || '')[a[0]] += v;
     });
     const kararlar = new Map(fasonAgacBolum(ag.anahtar, 'kapama').map(k => [k.id, k]));
     const kalanHesap = (r) => fasonAgacY(r.giden - r.iade - r.fire - r.kullanilan, 2);
     const malzeme = [...mB.values()].sort((a, b) => (a.id === '—') - (b.id === '—'))
         .map(r => ({ ...r, kod: r.malzeme?.kod || '', tur: r.malzeme?.tur || '', birim: FASON_AGAC_BIRIM_AD[r.malzeme?.birim] || '',
+            giden: fasonAgacY(r.giden, 2), boyahaneden: fasonAgacY(r.boyahaneden, 2),
             ihtiyac: fasonAgacY(r.ihtiyac, 1), kullanilan: fasonAgacY(r.kullanilan, 2), net: fasonAgacY(r.giden - r.iade, 2),
             fasonda: kalanHesap(r), eksikGonderim: fasonAgacY(Math.max(0, r.ihtiyac - (r.giden - r.iade)), 1),
             /* Hiç gönderilmeden kullanılmış görünüyorsa eksi sayı yerine "gönderilmedi" */
@@ -51787,8 +52083,7 @@ async function fasonAgacTopluHareketYaz(sid, ortak, satirlar, opts = {}) {
     if (den.ikizler.length && !opts.ikizOnaylandi) return { ok: false, ikizler: den.ikizler, hata: 'Aynı miktar kısa süre önce girilmiş — onay gerekiyor.', yazilan: [] };
     const ag = fasonAgacOku(sid);
     const b = fasonBaglam(ag.anahtar);
-    const isler = fasonIsler(ag.anahtar);
-    const is = isler.find(x => x.id === ortak.isId) || isler.find(x => fasonFirmaKey(x.firma) === fasonFirmaKey(ortak.firma)) || isler[0];
+    const isId = fasonAgacIsSec(ag.anahtar, ortak.firma, ortak.isId);
     const topluId = fasonId('ft');
     const yazilan = [];
     /* Önce bütün satırlar kurulur (yazmadan), sonra hepsi tek kapı isteğinde */
@@ -51802,7 +52097,7 @@ async function fasonAgacTopluHareketYaz(sid, ortak, satirlar, opts = {}) {
             kumas_kodu: String(m.kumas_kodu || '').trim(), kumas_ad: [m.ad, m.renk].filter(fasonAgacDolu).join(' ') });
         else v.adet = miktar;
         const fgid = fasonId('fh');
-        const n = { kaynak: 'MASAUSTU_FASON', oid: fgid, fgid, tip, alan: 'KONF', anahtar: ag.anahtar, is_id: is ? is.id : 'ana', toplu_id: topluId,
+        const n = { kaynak: 'MASAUSTU_FASON', oid: fgid, fgid, tip, alan: 'KONF', anahtar: ag.anahtar, is_id: isId, toplu_id: topluId,
             user: fasonKullanici(), ts: new Date().toISOString(), ...v };
         if (den.ikizler.some(x => x.malzeme.id === m.id)) n.ikiz_onaylandi = true;
         /* Depo: yalnız depo kodu girilmiş kumaş (aksesuar depoda tutulmuyor); opts.depo === false ise hiç */
@@ -52123,7 +52418,7 @@ function fasonAgacPanelHtml(g) {
        4 düğme + kalem durumu; tanım (malzeme, föy, kalem), fason işler ve hareketler kapalı bölümlerde.
        Açık bölüm yeniden çizimde kapanmasın diye hatırlanır. */
     const acik = (ad, varsayilan) => (_fasonAgacAcik.has(`${sid}|${ad}`) ? _fasonAgacAcik.get(`${sid}|${ad}`) : varsayilan) ? ' open' : '';
-    const bolum = (ad, baslik, icerik, varsayilan) => `<details${acik(ad, varsayilan)} ontoggle="fasonAgacBolumAcik(${s},'${ad}',this.open)" style="border:1px solid var(--border);border-radius:10px;padding:8px 10px">
+    const bolum = (ad, baslik, icerik, varsayilan, acilinca) => `<details${acik(ad, varsayilan)} ontoggle="fasonAgacBolumAcik(${s},'${ad}',this.open)${acilinca ? `;if(this.open)${acilinca}` : ''}" style="border:1px solid var(--border);border-radius:10px;padding:8px 10px">
         <summary style="cursor:pointer;font-size:11px;font-weight:800;color:var(--text2)">${baslik}</summary><div style="display:flex;flex-direction:column;gap:12px;margin-top:10px">${icerik}</div></details>`;
     const adim = (no, ikon, ad, alt, onclick) => `<button type="button" class="btn-pro btn-primary-pro" style="padding:8px 14px;font-size:11px;display:flex;flex-direction:column;align-items:flex-start;gap:1px;min-width:150px" onclick="${onclick}">
         <span><b style="opacity:.7">${no}</b> ${ikon} ${ad}</span><span style="font-size:9px;font-weight:500;opacity:.85">${alt}</span></button>`;
@@ -52158,6 +52453,7 @@ function fasonAgacPanelHtml(g) {
             </div>` : ''}
             <div style="font-size:10px;color:var(--text2);line-height:1.6;padding:8px 10px;border:1px dashed var(--border);border-radius:8px">📋 <b>Genel föy</b> (bütün ebatlar): ${genel.length ? genel.join(' · ') : '<span style="color:var(--amber-c)">dikim özellikleri, etiket yeri, katlama şekli henüz yazılmadı</span>'}</div>
             ${fasonAgacKalemlerHtml(oz, yaz)}`, false)}
+        ${typeof boyaFasonAgacIcerikHtml === 'function' && !boyaFasonMobilMi() ? bolum('boya', '🎨 Boyahaneden gelen kumaş — kalem kontrolü', `<div data-boya-fason-agac="${pdfEsc(sid)}">${boyaFasonAgacIcerikHtml(sid)}</div>`, false, `boyaFasonAgacYukle(${s})`) : ''}
         ${bolum('hareket', `🕘 Hareketler (${tumHareket.length})`, fasonHareketTabloHtml(tumHareket, { anahtar: oz.anahtar }), false)}
     </div>`;
 }
@@ -54863,7 +55159,7 @@ function kumasPlaniKonfeksiyona(sid, km, opts = {}) {
             const agac = p[0] === 'A' && p[1] === String(sid);
             if (!kalemFason && !agac) return;
             (hs || []).filter(h => !h.silindi).forEach(h => {
-                const isaret = h.tip === 'KUMAS' ? 1 : h.tip === 'IADE' ? -1 : 0;
+                const isaret = h.tip === 'KUMAS' ? 1 : h.tip === 'IADE' || h.tip === 'BOYA_TAMIR' ? -1 : 0;   /* boyahaneye tamire giden konfeksiyondan çıkar (E3a) */
                 if (!isaret) return;
                 const mt = isaret * (h.mt || 0);
                 if (kalemFason || tekKumas) { fason += mt; return; }
@@ -55377,11 +55673,14 @@ function ortakDepoDuzeltHesapla(giris, sevk, baslangicMs, yeni) {
  *  metre ya da kg ARTI olan satır GİRİŞtir (boyahaneden dönen ham mal — "iade"): katkısı EKSİ → sevk edilen düşer, kalan geri artar
  *  (ortakDepoKalan `mt − sevk.mt`). Değer yine mutlak; adet (cuval_sayisi) çıkışta da ARTI yazıldığından YÖN metre / kg işaretinden okunur.
  *  Bugünkü veride artı [DD_V2] satırı yok (18.11 canlı okuma) → eski sayılar değişmez. Net sevk eksiye düşebilir (iade > çıkış); kalan
- *  hesabı bunu aynen alır (SQL gibi — kırpma yalnız kalanda `greatest(0, …)`). */
+ *  hesabı bunu aynen alır (SQL gibi — kırpma yalnız kalanda `greatest(0, …)`).
+ *  BOYALI SATIR (Boyahane E3b, SQL 31/3): notunda [DD_BOYALI] olan satır ham deftere GİRMEZ — boyalı kumaş ayrı kovada (ortakDepoBoyaliTopla).
+ *  Notlar seçilmeden okuyan sorgu aynı süzgeci sunucuda koyar (not like %[DD_BOYALI]%); notsuz satır bugünkü gibi sayılır. */
 function ortakDepoDefterTopla(rows) {
     const m = new Map();
     (rows || []).forEach((r) => {
         if (!r) return;
+        if (r.notlar != null && String(r.notlar).indexOf(ortakDepoBoyaliEtiket()) >= 0) return;   /* boyalı satır ham defterde değil */
         const ki = parseInt(r.kalem_idx, 10);
         if (r.siparis_id == null || !Number.isFinite(ki)) return;
         const k = String(r.siparis_id) + '|' + ki;
@@ -55392,6 +55691,76 @@ function ortakDepoDefterTopla(rows) {
         t.kg += isaret * Math.abs(kgV);
         t.ad += isaret * Math.abs(parseInt(r.cuval_sayisi, 10) || 0);
         m.set(k, t);
+    });
+    return m;
+}
+
+/* ── Dokuma Depo boyalı kumaş (Boyahane E3b, 10.12.2026) ─────────────────
+   Boyahaneden boyalı dönen kumaş Dokuma Depo'ya ham kumaştan AYRI girer: defter satırında [DD_V2] + [DD_BOYALI] + [BOYA_IS:n] +
+   [PARTI:p] ([K2] = 2. kalite). "Boyalı kova" = sipariş + kalem + boya işi + parti + kalite. SQL v_dokuma_depo_boyali (31/3) AYNI kural. */
+
+/** Boyalı depo satırı etiketi. */
+function ortakDepoBoyaliEtiket() { return '[DD_BOYALI]'; }
+
+/** Kovanın parça sırası TEK tanım (SQL kilit anahtarıyla aynı): BI<iş>|<parti>|K1 ya da K2. */
+function ortakDepoBoyaliKovaEki(isId, parti, k2) {
+    return 'BI' + (isId == null ? '' : isId) + '|' + (parti == null ? '' : parti) + '|' + (k2 ? 'K2' : 'K1');
+}
+/** Kova anahtarı — TEK tanım. */
+function ortakDepoBoyaliAnahtar(sid, ki, isId, parti, k2) {
+    return String(sid) + '|' + ki + '|' + ortakDepoBoyaliKovaEki(isId, parti, k2);
+}
+
+/** Satır notundan boyalı kova bilgisi: { isId, parti, k2 } — boyalı satır değilse null. Parti HAM okunur (düzeltme yalnız SQL kapısında). */
+function ortakDepoBoyaliOku(notlar) {
+    const s = String(notlar == null ? '' : notlar);
+    if (s.indexOf(ortakDepoBoyaliEtiket()) < 0) return null;
+    const is = /\[BOYA_IS:(\d+)\]/.exec(s), parti = /\[PARTI:([^\]]*)\]/.exec(s);
+    return { isId: is ? Number(is[1]) : null, parti: parti ? parti[1] : '', k2: s.indexOf('[K2]') >= 0 };
+}
+
+/** Boyalı satırlardan kova toplamları: Map(anahtar → { sid, ki, isId, parti, k2, giren{mt,kg,top}, cikan{…}, kalan{…}, son, firma, renk }).
+ *  Satır: { id, siparis_id, kalem_idx, miktar_mt, miktar_kg, top_sayisi, notlar, firma, kumas_rengi, created_at }.
+ *  Yön metre / kg işaretinden (artı = GİRİŞ). kalan HAM (eksi olabilir; yalnız gösterimde 0'a kırpılır).
+ *  firma / renk / son = kovanın en son satırından (created_at, eşitse id). */
+function ortakDepoBoyaliTopla(rows) {
+    const m = new Map();
+    const boyahaneli = new Set();
+    const y3 = (v) => Math.round(v * 1000) / 1000;
+    const sirali = (rows || []).filter(Boolean).sort((a, b) => {
+        const x = String(a.created_at || ''), y = String(b.created_at || '');
+        if (x !== y) return x < y ? -1 : 1;
+        const i = String(a.id || ''), j = String(b.id || '');
+        return i < j ? -1 : (i > j ? 1 : 0);
+    });
+    sirali.forEach((r) => {
+        const boya = ortakDepoBoyaliOku(r.notlar);
+        if (!boya || String(r.notlar).indexOf(ortakDepoSevkEtiket()) < 0) return;
+        const ki = parseInt(r.kalem_idx, 10);
+        if (r.siparis_id == null || !Number.isFinite(ki)) return;
+        const k = ortakDepoBoyaliAnahtar(r.siparis_id, ki, boya.isId, boya.parti, boya.k2);
+        let t = m.get(k);
+        if (!t) {
+            m.set(k, t = { sid: String(r.siparis_id), ki, isId: boya.isId, parti: boya.parti, k2: boya.k2,
+                giren: { mt: 0, kg: 0, top: 0 }, cikan: { mt: 0, kg: 0, top: 0 }, kalan: { mt: 0, kg: 0, top: 0 }, son: '', firma: null, renk: null });
+        }
+        const mt = parseFloat(r.miktar_mt) || 0, kg = parseFloat(r.miktar_kg) || 0;
+        const taraf = (mt > 0 || kg > 0) ? t.giren : t.cikan;
+        taraf.mt = y3(taraf.mt + Math.abs(mt));
+        taraf.kg = y3(taraf.kg + Math.abs(kg));
+        taraf.top += Math.abs(parseInt(r.top_sayisi, 10) || 0);
+        t.son = r.created_at || t.son;
+        /* firma / renk boyahanenin yazdığı satırların (dönüş / tamir: [BOYA_HAREKET:]) en sonuncusundan, öyle satır yoksa en son satırdan —
+           sevk satırının firma kolonu müşteridir, kovaya geçmez (SQL v_dokuma_depo_boyali ile aynı) */
+        const boyahane = String(r.notlar).indexOf('[BOYA_HAREKET:') >= 0;
+        if (boyahane || !boyahaneli.has(k)) {
+            t.firma = r.firma == null ? null : r.firma;
+            t.renk = r.kumas_rengi == null ? null : r.kumas_rengi;
+        }
+        if (boyahane) boyahaneli.add(k);
+    });
+    m.forEach((t) => {
+        t.kalan = { mt: y3(t.giren.mt - t.cikan.mt), kg: y3(t.giren.kg - t.cikan.kg), top: t.giren.top - t.cikan.top };
     });
     return m;
 }
@@ -55542,18 +55911,51 @@ function ortakKesimOnuHesapla(sevkler, kesimler, kumasKalemleri) {
  *  SAYILMAYAN satırda null: Dokuma Depo sevki değil (pipeline), geçici sıfırlanmış, kalemi yok, başlangıç gününden eski.
  *  Dönen: { ki, t, ad, mt, kg, kes, kapali } — t milisaniye (notun ts'i, yoksa created_at), kes = satıra eskiden
  *  işlenmiş kesilen adet, kapali = "✓ Bitti" işareti (kesim_onu_kapali nesnesi) ya da null.
+ *  Boyalı sevk (E3b): notta varsa ek alanlar parti, boyaFirma, k2 (2. kalite) — hesaba girmez, yalnız yazıda.
  *  Kapalı satır bekleyen hesabına GİRMEZ: çağıran onu ortakKesimOnuHesapla'ya vermez, "Kapatılanlar" listesinde tutar. */
 function ortakKesimOnuSevkOku(j, olusturma) {
     if (!j || j.pipeline !== ortakKesimOnuPipeline() || j.gecici_kesim_onu_sifir) return null;
     const ki = parseInt(j.kalem_idx, 10);
     const t = Date.parse(j.ts || olusturma || '') || 0;
     if (!Number.isFinite(ki) || ki < 0 || t < ortakKesimOnuBaslangicMs()) return null;
-    return {
+    const s = {
         ki, t,
         ad: parseInt(j.adet || 0, 10) || 0, mt: parseFloat(j.mt) || 0, kg: parseFloat(j.kg) || 0,
         kes: parseInt(j.kesilen_adet || 0, 10) || 0,
         kapali: j.kesim_onu_kapali || null
     };
+    if (j.parti) s.parti = String(j.parti);
+    if (j.boya_firma) s.boyaFirma = String(j.boya_firma);
+    if (String(j.kalite || '') === '2') s.k2 = true;
+    return s;
+}
+
+/** Kesim önü satırının boyalı yazısı (E3b G1): açık sevklerin boyahanesi ve partileri — "🎨 FIRMA · parti P-12, P-13"; boyalı sevk yoksa ''.
+ *  g = ortakKesimOnuHesapla satırı (g.sevkler). */
+function ortakKesimOnuParti(g) {
+    const firmalar = [], partiler = [];
+    let ikinci = false, boyali = false;
+    ((g && g.sevkler) || []).forEach((s) => {
+        if (!s || !(s.parti || s.boyaFirma || s.k2)) return;
+        boyali = true;
+        if (s.boyaFirma && !firmalar.includes(s.boyaFirma)) firmalar.push(s.boyaFirma);
+        if (s.parti) {
+            const p = s.parti + (s.k2 ? ' (2. kalite)' : '');
+            if (!partiler.includes(p)) partiler.push(p);
+        } else if (s.k2) ikinci = true;
+    });
+    if (!boyali) return '';
+    return '🎨 ' + [firmalar.join(', '), partiler.length ? 'parti ' + partiler.join(', ') : '', ikinci ? '2. kalite' : ''].filter(Boolean).join(' · ');
+}
+
+/** İkinci parti uyarısı (E3b G2): kalemin açık Kesim önü sevklerinde, gönderilenden FARKLI partiler (yoksa boş liste). */
+function ortakKesimOnuPartiFarki(acikSevkler, parti) {
+    const p = String(parti == null ? '' : parti), fark = [];
+    (acikSevkler || []).forEach((s) => {
+        if (!s || !s.parti || s.kapali) return;
+        if (String(s.parti) !== p && !fark.includes(String(s.parti))) fark.push(String(s.parti));
+    });
+    return fark;
 }
 
 /** Kesim satırı (konf_kesim_yikama) kesim girişi sayılır mı: iptal (aktif=false), Devir ve kesimsiz yıkama SAYILMAZ. */
@@ -55625,6 +56027,150 @@ function ortakYikamaKalemPaylari(satirlar, kapatmalar) {
     });
     dus('gidecek', havuz, 'kapali');
     return p;
+}
+
+/* ── Yıkama fişi düzeltme (27.11.2026) ──────────────────────────────────
+   Kullanıcı 27.11: "fişi düzenlediğimizde düzenlenen sayı doğru yazılıyor ama fişteki her şey yeniden kayıt yapılıyor,
+   her şey x2". Konfeksiyon Panel düzeltmesi fişin BÜTÜN satırlarını geri alıp yeniden dağıtıyordu; bayat fişle (kayıt
+   sürerken ikinci dokunuş, eski liste) çalışınca geri alma 0'da kesiliyor, dağıtım yeniden ekliyordu (YF-20261126-11:
+   5 kalemde +44 ad). Ana program (04 konfYikamaFisDuzeltUygula) ve Konfeksiyon Panel (veriGirisiFisKaydet) AYNI planı
+   kullanır: yalnız adedi DEĞİŞEN satır işlenir, fark kadar; sınırlar ortakYikamaKalemPaylari'ndan. Yazma platformda. */
+
+/** Fiş satırının kesim / yıkama payları [{ id (metin), pay, kesimsiz? }] (pay > 0). Eski tek satırlı fişte (satırda `ky`
+ *  yok) fişin ky_deltalar'ı o satırındır; çok satırlı eski fişte hangi pay hangi satırın bilinmez → null (adet değişmez). */
+function ortakYikamaFisSatirKy(fis, si) {
+    const n = (v) => parseInt(v, 10) || 0;
+    const satirlar = Array.isArray(fis && fis.satirlar) ? fis.satirlar : [];
+    const s = satirlar[si];
+    const cevir = (liste) => liste.map((d) => Object.assign({}, d, { id: String(d.id), pay: n(d.pay) })).filter((d) => d.pay > 0);
+    if (s && Array.isArray(s.ky)) return cevir(s.ky);
+    if (satirlar.length === 1 && Array.isArray(fis && fis.ky_deltalar) && fis.ky_deltalar.length) return cevir(fis.ky_deltalar);
+    return null;
+}
+
+/** Artışın alınabileceği kesim satırları (id, sırayla): önce satırın kendi payları, sonra kalemin yıkama satırları eskiden
+ *  yeniye. paylar: Map(id → ortakYikamaKalemPaylari satırı); kySatirlari: platformun kesim / yıkama satırları
+ *  ({ id, siparis_id, kalem_idx, kaynak }). */
+function ortakYikamaFisAdaylari(satir, ky, paylar, kySatirlari) {
+    const liste = kySatirlari || [];
+    const ilk = ky && ky.length ? (liste.find((r) => String(r.id) === String(ky[0].id)) || null) : null;
+    const sid = String((satir && satir.siparis_id) || (ilk && ilk.siparis_id) || '');
+    const kiS = parseInt(satir && satir.kalem_idx, 10);
+    const ki = Number.isFinite(kiS) ? kiS : parseInt(ilk && ilk.kalem_idx, 10);
+    const kalem = (sid && Number.isFinite(ki))
+        ? liste.filter((r) => String(r.siparis_id) === sid && Number(r.kalem_idx) === ki && paylar.has(String(r.id)))
+            .map((r) => String(r.id))
+            .sort((a, b) => (paylar.get(a).ts - paylar.get(b).ts))
+        : [];
+    return [...new Set([...(ky || []).map((d) => String(d.id)), ...kalem])];
+}
+
+/** YAZMAZ. fis: fişin notu (satirlar, ky_deltalar); istenenler: satır sırasıyla yeni adet (null / undefined = değişmez).
+ *  Azaltma yalnız hâlâ YIKAMADA olan maldan (en son paydan); artış yalnız aynı kalemin YIKAMAYA HAZIR malından, yetmezse
+ *  satırın kesimsiz payına (sınırsız). → { islemler: [{ si, id, delta }], hatalar: [metin] } — değişmeyen satır HİÇ işlenmez. */
+function ortakYikamaFisDuzeltPlan(fis, istenenler, paylar, kySatirlari) {
+    const n = (v) => parseInt(v, 10) || 0;
+    const satirlar = Array.isArray(fis && fis.satirlar) ? fis.satirlar : [];
+    const bul = (id) => (kySatirlari || []).find((r) => String(r.id) === String(id)) || null;
+    const yikamada = new Map(), hazir = new Map();
+    paylar.forEach((p, id) => { yikamada.set(id, n(p.yikamada)); hazir.set(id, n(p.gidecek)); });
+    const islemler = [], hatalar = [];
+    satirlar.forEach((s, si) => {
+        const eski = n(s.adet);
+        const ham = istenenler ? istenenler[si] : null;
+        const istenen = ham == null ? eski : Math.max(0, n(ham));
+        if (istenen === eski) return;
+        const etiket = [s.siparis_sno, s.desen, s.renk, s.ebat].filter(Boolean).join(' · ') || `${si + 1}. satır`;
+        const ky = ortakYikamaFisSatirKy(fis, si);
+        if (!ky) { hatalar.push(`${etiket}: eski biçimde kaydedilmiş fiş satırı — adedi değiştirilemez (yalnız firma / irsaliye).`); return; }
+        if (!ky.some((d) => paylar.has(d.id))) { hatalar.push(`${etiket}: kesim kaydı bulunamadı ya da sipariş kapanmış — adedi değiştirilemez.`); return; }
+        if (istenen < eski) {
+            let dus = eski - istenen;
+            for (let i = ky.length - 1; i >= 0 && dus > 0; i--) {   /* en son eklenen paydan başla */
+                const d = ky[i];
+                const al = Math.min(d.pay, yikamada.get(d.id) || 0, dus);
+                if (al <= 0) continue;
+                dus -= al;
+                yikamada.set(d.id, (yikamada.get(d.id) || 0) - al);
+                hazir.set(d.id, (hazir.get(d.id) || 0) + al);
+                islemler.push({ si, id: d.id, delta: -al });
+            }
+            if (dus > 0) hatalar.push(`${etiket}: en az ${istenen + dus} ad olabilir — bu kadarı yıkamadan gelmiş (kaliteye geçmiş), geri alınamaz.`);
+        } else {
+            let ekle = istenen - eski;
+            for (const id of ortakYikamaFisAdaylari(s, ky, paylar, kySatirlari)) {
+                if (ekle <= 0) break;
+                const al = Math.min(hazir.get(id) || 0, ekle);
+                if (al <= 0) continue;
+                ekle -= al;
+                hazir.set(id, (hazir.get(id) || 0) - al);
+                yikamada.set(id, (yikamada.get(id) || 0) + al);
+                islemler.push({ si, id, delta: al });
+            }
+            /* Kesimsiz gönderilmiş satır (kesim kaydı yokken yıkamaya gönderim): hazır mal yetmezse artış satırın
+               kesimsiz payına yazılır (sınırı yok, kesim kaydı yok). Kesimsiz payı olmayan satırda artış hazırla sınırlı. */
+            const kesimsiz = ekle > 0 ? ky.find((d) => d.kesimsiz || ortakKesimKesimsizMi((bul(d.id) || {}).kaynak)) : null;
+            if (kesimsiz) {
+                yikamada.set(kesimsiz.id, (yikamada.get(kesimsiz.id) || 0) + ekle);
+                islemler.push({ si, id: kesimsiz.id, delta: ekle });
+                ekle = 0;
+            }
+            if (ekle > 0) hatalar.push(`${etiket}: en çok ${istenen - ekle} ad olabilir — bu üründen yıkamaya hazır mal bu kadar.`);
+        }
+    });
+    return { islemler, hatalar };
+}
+
+/** Kesim / yıkama satırının durumu (sayaçlardan). */
+function ortakYikamaSatirDurum(kes, sevk, gel) {
+    const k = parseInt(kes, 10) || 0, s = parseInt(sevk, 10) || 0, g = parseInt(gel, 10) || 0;
+    return s <= 0 ? 'YIKAMA_BEKLIYOR' : (g >= s ? 'KALITE_BEKLIYOR' : (k > 0 && s < k ? 'YIKAMA_KISMEN' : 'YIKAMADA'));
+}
+
+/** Fiş düzeltmesinin bir kesim / yıkama satırına yazacağı yama — sayaçlar TAZE satırdan (yazmadan hemen önce yeniden
+ *  denetlenir). → { yama: { yikama_sevk_adet, durum } } ya da { hata: metin }. */
+function ortakYikamaFisSayacYama(satir, delta) {
+    const n = (v) => parseInt(v, 10) || 0;
+    const kes = n(satir && satir.kesilen_adet), sevk = n(satir && satir.yikama_sevk_adet), gel = n(satir && satir.yikama_gelen_adet);
+    const d = n(delta);
+    const yeniSevk = sevk + d;
+    if (yeniSevk < 0) return { hata: 'Yıkama sayısı eksiye düşerdi — kayıt başka yerden değişmiş, listeyi yenileyin.' };
+    if (d < 0 && yeniSevk < gel) return { hata: `Bu kayıttan ${gel} ad yıkamadan gelmiş — yıkamaya giden bunun altına inemez (başka cihazdan giriş yapılmış olabilir).` };
+    if (d > 0 && kes > 0 && yeniSevk > kes) return { hata: `En fazla ${Math.max(0, kes - sevk)} ad eklenebilir (başka cihazdan sevk yapılmış).` };
+    return { yama: { yikama_sevk_adet: yeniSevk, durum: ortakYikamaSatirDurum(kes, yeniSevk, gel) } };
+}
+
+/** Düzeltmeden sonra fişin notu: yalnız GERÇEKTE yazılan farklar (yapilan: [{ si, id, delta }]) işlenir, öbür satırlar
+ *  aynen kalır; hiç satır kalmazsa fiş iptal (satırlar durur — ne geri alındığı görünsün).
+ *  bilgi: { firma, irsaliye, ts, user, kayit (duzeltmeler listesine eklenecek nesne; yeni_toplam buraya yazılır) }
+ *  → { not, toplam, iptal } */
+function ortakYikamaFisYeniHali(fis, yapilan, bilgi) {
+    const n = (v) => parseInt(v, 10) || 0;
+    const b = bilgi || {};
+    const satirlar = Array.isArray(fis && fis.satirlar) ? fis.satirlar : [];
+    const son = [];
+    satirlar.forEach((s, si) => {
+        const deltalar = (yapilan || []).filter((x) => x.si === si);
+        if (!deltalar.length) { son.push(s); return; }
+        const m = new Map((ortakYikamaFisSatirKy(fis, si) || []).map((d) => [d.id, Object.assign({}, d)]));
+        deltalar.forEach((x) => {
+            const id = String(x.id);
+            const d = m.get(id) || { id, pay: 0 };
+            d.pay += n(x.delta);
+            m.set(id, d);
+        });
+        const ky = [...m.values()].filter((d) => d.pay > 0);
+        const adet = n(s.adet) + deltalar.reduce((t, x) => t + n(x.delta), 0);
+        if (adet > 0) son.push(Object.assign({}, s, { adet, ky }));
+    });
+    const toplam = son.reduce((t, s) => t + n(s.adet), 0);
+    const kayit = b.kayit ? Object.assign({}, b.kayit, { yeni_toplam: toplam }) : null;
+    const duzeltmeler = (Array.isArray(fis && fis.duzeltmeler) ? fis.duzeltmeler : []).concat(kayit ? [kayit] : []);
+    const not = son.length
+        ? Object.assign({}, fis, { fis_firma: b.firma, fis_irsaliye: b.irsaliye, toplam_ad: toplam, kalem_say: son.length,
+            satirlar: son, ky_deltalar: son.flatMap((s) => (Array.isArray(s.ky) ? s.ky : [])), duzeltmeler })
+        : Object.assign({}, fis, { iptal: true, iptal_ts: b.ts, iptal_user: b.user, duzeltmeler });
+    return { not, toplam, iptal: !son.length };
 }
 
 /* ── Kumaş planı ─────────────────────────────────────────────────────── */
@@ -56389,13 +56935,15 @@ function fisSatirCoz(row, tablo) {
     if (tablo === 'kumas_stok') {
         /* Boyahane teslimi (E2, [BOYA_GRUP:…] — ORTAK kural ortakBoyaSatiriMi): fişte görünür ama miktarı buradan değişmez; Boyahane ekranından düzeltilir
            (Dokuma Depo / Genel Depo kalanı + boya hareketi birlikte). Başlık yazıları (teslim alan, plaka …) yine yazılır — kapı etiketleri korur. */
-        if (ortakBoyaSatiriMi(not)) return { tur: 'KILIT', neden: (ortakBoyaIadeMi(not) ? 'Boyahane iadesi' : 'Boyahane teslimi') + ' — miktarı Boyahane ekranından düzeltilir' };
+        if (ortakBoyaSatiriMi(not)) return { tur: 'KILIT', neden: (ortakBoyaIadeMi(not) ? 'Boyahane iadesi' : (/\[BOYA_TAMIR\]/i.test(not) ? 'Boyahaneye tamir' : 'Boyahane teslimi')) + ' — miktarı Boyahane ekranından düzeltilir' };
         const dd = depoDokumaSevkCoz(r);
         if (dd) {
             if (dd.hedef !== 'MUSTERI' || !depoDokumaMusteriSevkCoz(r)) return { tur: 'KILIT', neden: 'Dokuma Depo sevki — sipariş kalemi bulunamadı (sipariş listesi yüklenince yeniden deneyin)' };
             return { tur: 'DOKUMA', dd, sid: dd.sid, ki: dd.ki, sip: dd.sip, kalemler: dd.kalemler };
         }
     }
+    /* İplik deposu Boyahane satırı (E4, [BOYA_GRUP:…] — aynı ORTAK ölçüt): fişte görünür (teslim / tamir) ama miktarı buradan değişmez; iplik deposu satırları + boya hareketi birlikte Boyahane ekranından düzeltilir */
+    if (tablo === 'iplik_stok' && ortakBoyaSatiriMi(not)) return { tur: 'KILIT', neden: depoBoyaSatirAdi(not) + ' — miktarı Boyahane ekranından düzeltilir' };
     if (/\[FASON:/i.test(not)) return { tur: 'KILIT', neden: 'fason gönderimi — miktarı Fason ekranından düzeltilir' };
     if (tablo !== 'kumas_stok') return { tur: 'SERBEST' };
     const sevk = depoSevkBagiCoz(r);
@@ -58057,7 +58605,7 @@ async function ddDuzeltKalemOku(sid, ki) {
     const [kd, def] = await Promise.all([
         sbKdGet(sid, 'KD_DOKUMA', true),
         sb.from('kumas_stok').select('id,siparis_id,kalem_idx,miktar_mt,miktar_kg,cuval_sayisi')
-            .like('notlar', '%' + ortakDepoSevkEtiket() + '%').eq('siparis_id', sid).eq('kalem_idx', ki)
+            .like('notlar', '%' + ortakDepoSevkEtiket() + '%').not('notlar', 'like', '%' + ortakDepoBoyaliEtiket() + '%').eq('siparis_id', sid).eq('kalem_idx', ki)
     ]);
     if (def.error) throw def.error;
     const u = ((kd && kd.urunler) || {})[ki];
@@ -61296,7 +61844,7 @@ function islemIziKayitSatirlari(v, adlar) {
         if (x.g === 'kayit') {
             const s = erpAktifKayitSatir(x.t, x.r, sno);
             const es = esler.get(x.t + '|' + x.id) || [];
-            const ek = [...new Set([...es.map((e) => e.ne).filter(Boolean), ...erpAktifBoyaIzEsMetinleri(es.map((e) => ({ t: e.t, r: e.r })), x.t === 'boya_iz' ? x.r : null)])];
+            const ek = [...new Set([...es.map((e) => e.ne).filter(Boolean), ...erpAktifBoyaIzEsMetinleri(es.map((e) => ({ t: e.t, r: e.r, sno: e.sno })), x.t === 'boya_iz' ? x.r : null)])];
             satirlar.push({ ts: x.r.created_at, kisi: x.kisi, t: x.t, r: x.r, sno: sno.get(String(x.r.siparis_id)) || '', ...s,
                 ayrinti: [s.ayrinti, ...ek].filter(Boolean).join(' · '), esler: es.map((e) => ({ t: e.t, r: e.r })) });
         } else {
@@ -62756,11 +63304,11 @@ function fasonKapamaUretim(x) {
 }
 /** Kumaş dengesi satırı: gönderilen = ürüne giden + artan + fire sayılan + fark */
 function fasonKapamaKumasBos(kod, ad, birim) {
-    return { kod, ad, birim: birim || 'm', firmalar: new Set(), giden: 0, iade: 0, fire: 0, urun: 0, firePayi: 0, kesilipGelmeyen: 0, tuketimsiz: false, kararlar: [] };
+    return { kod, ad, birim: birim || 'm', firmalar: new Set(), giden: 0, boyahaneden: 0, iade: 0, fire: 0, urun: 0, firePayi: 0, kesilipGelmeyen: 0, tuketimsiz: false, kararlar: [] };
 }
 function fasonKapamaKumasBitir(r) {
     const fark = r.giden - r.iade - r.fire - r.urun;
-    return { ...r, firmalar: [...r.firmalar].filter(Boolean), giden: fasonKapamaY(r.giden), iade: fasonKapamaY(r.iade), fire: fasonKapamaY(r.fire),
+    return { ...r, firmalar: [...r.firmalar].filter(Boolean), giden: fasonKapamaY(r.giden), boyahaneden: fasonKapamaY(r.boyahaneden), iade: fasonKapamaY(r.iade), fire: fasonKapamaY(r.fire),
         urun: r.tuketimsiz ? null : fasonKapamaY(r.urun), firePayi: fasonKapamaY(r.firePayi), kesilipGelmeyen: fasonKapamaY(r.kesilipGelmeyen),
         fark: r.tuketimsiz ? null : fasonKapamaY(fark), farkPct: r.tuketimsiz ? null : fasonKapamaPct(fark, r.giden),
         firePayiniAsan: r.tuketimsiz ? null : fasonKapamaY(Math.max(0, fark - r.firePayi)), karar: [...new Set(r.kararlar)].join(' · ') };
@@ -62794,6 +63342,7 @@ function fasonKapamaRaporModeli(filtre) {
                 }
                 if (r.tur !== 'KUMAS') return;   /* malzemesi seçilmemiş gönderim (—): birimi belirsiz, eksiklerde yazılı */
                 const b = kumasAl(r.id, r.kod || '—', fasonAgacMalzemeTarif(r.malzeme), r.birim);
+                b.boyahaneden += r.boyahaneden || 0;   /* gönderilenin boyahaneden gelen kısmı (20 fasonAgacOzet hesaplar) */
                 r.firmalar.forEach(x => { b.firmalar.add(x.firma); b.giden += x.giden; b.iade += x.iade; b.fire += x.fire; if (x.fasonda > 0.004) b.kararlar.push(fasonAgacKararMetin(x)); });
             });
             a.satirlar.forEach(s => {
@@ -62828,7 +63377,7 @@ function fasonKapamaRaporModeli(filtre) {
             const o = k.oAll;
             if (k.kumasli && (o.kumasMt || o.iadeMt || u.gelenToplam)) {
                 const b = kumasAl(`K|${k.kalemIdx}`, k.foy.kumas_kodu || '—', k.foy.kumas_ad || k.kalemAd, 'm');
-                b.firmalar.add(k.firma === '—' ? '' : k.firma); b.giden += o.kumasMt; b.iade += o.iadeMt; b.kalem = k.kalemAd;
+                b.firmalar.add(k.firma === '—' ? '' : k.firma); b.giden += o.kumasMt; b.boyahaneden += o.boyahaneden || 0; b.iade += o.iadeMt; b.kalem = k.kalemAd;
                 if (tuketim > 0) { const m = u.gelenToplam * tuketim; b.urun += m; b.firePayi += m * fire / 100; u.urunKumas = fasonKapamaY(m); }
                 else if (o.kumasMt > 0 || u.gelenToplam > 0) b.tuketimsiz = true;
             }
@@ -62941,11 +63490,13 @@ function fasonKapamaRaporTablolari(m) {
             x.gelenToplam, x.kesimFark, x.kesimFarkPct, x.k2Pct, x.eksik1, x.urunKumas])),
         toplam: null
     };
+    /* "Boyahaneden" sütunu (E3a, O13) yalnız boyahaneden gelen kumaş varsa — yoksa rapor bugünkü gibi */
+    const boyali = m.siparisler.some(s => s.kumaslar.some(r => r.boyahaneden));
     const kumas = {
         baslik: 'Kumaş dengesi (gönderilen = ürüne giden + artan + fire + fark)', sayfa: 'Kumaş',
-        kolonlar: [t('Sipariş', 12), t('Kod', 6), t('Kumaş', 28), t('Birim', 6), t('Fason firma', 20), n('Gönderilen', 2), n('Ürüne giden (1.+2. kalite)', 2), n('Artan / iade', 2),
+        kolonlar: [t('Sipariş', 12), t('Kod', 6), t('Kumaş', 28), t('Birim', 6), t('Fason firma', 20), n('Gönderilen', 2), ...(boyali ? [n('Boyahaneden', 2)] : []), n('Ürüne giden (1.+2. kalite)', 2), n('Artan / iade', 2),
             n('Fire sayılan', 2), n('Fark', 2), n('Fark %', 1), n('Föy fire payı', 2), n('Fire payını aşan', 2), n('Kesilip gelmeyen parçaların kumaşı', 2), t('Kapama kararı', 16)],
-        satirlar: m.siparisler.flatMap(s => s.kumaslar.map(r => [s.sno, r.kod, r.ad, r.birim, r.firmalar.join(' · '), r.giden, r.urun, r.iade, r.fire, r.fark, r.farkPct,
+        satirlar: m.siparisler.flatMap(s => s.kumaslar.map(r => [s.sno, r.kod, r.ad, r.birim, r.firmalar.join(' · '), r.giden, ...(boyali ? [r.boyahaneden] : []), r.urun, r.iade, r.fire, r.fark, r.farkPct,
             r.firePayi, r.firePayiniAsan, r.kesilipGelmeyen, r.karar])),
         toplam: null,
         not: 'Fark artı = hesapta görünmeyen kumaş (fasonda kalan / fire); eksi = gönderilenden fazla kullanılmış görünüyor (gönderim eksik girilmiş ya da tüketim fazla tanımlı).'
@@ -63342,7 +63893,7 @@ function fasonKapamaRaporHtml(f) {
             s.kumaslar.map(r => `<tr style="border-top:1px solid var(--border)">
                 <td style="${tdl}"><b>${pdfEsc(r.kod !== '—' ? r.kod : '')}</b> ${pdfEsc(r.ad)}${r.kalem ? `<div style="font-size:9px;color:var(--text3)">${pdfEsc(r.kalem)}</div>` : ''}</td>
                 <td style="${tdl};color:var(--amber-c)">${pdfEsc(r.firmalar.join(' · ') || '—')}</td>
-                <td style="${td}">${fasonAgacMiktar(r.giden, r.birim)}</td>
+                <td style="${td}">${fasonAgacMiktar(r.giden, r.birim)}${r.boyahaneden ? `<div style="font-size:9px;color:var(--text3)">(boyahaneden ${fasonAgacMiktar(r.boyahaneden, r.birim)})</div>` : ''}</td>
                 <td style="${td}">${r.urun == null ? '<span style="color:var(--text3);font-size:9px">tüketim yok</span>' : fasonAgacMiktar(r.urun, r.birim)}</td>
                 <td style="${td}">${fasonAgacMiktar(r.iade, r.birim)}</td><td style="${td}">${r.fire ? fasonAgacMiktar(r.fire, r.birim) : '—'}</td>
                 <td style="${td}">${fasonKapamaFarkHtml(r.fark, r.farkPct, r.birim, 'tüketim yok')}</td>
@@ -64276,8 +64827,14 @@ async function boyaYaz(islem, govde, opt) {
 /** Her hata kodu için kısa Türkçe cümle (ne yapılacağını söyler) — tek yerde */
 function boyaHataMetni(r) {
     if (!r) return 'Bilinmeyen hata.';
+    const e3b = typeof boyaSimteksHataMetni === 'function' ? boyaSimteksHataMetni(r) : null;   /* E3b (55): boyalı kova sınırı / Simteks hedefi */
+    if (e3b) return e3b;
+    const e4 = typeof boyaIplikHataMetni === 'function' ? boyaIplikHataMetni(r) : null;   /* E4 iplik hataları (53-boya-iplik.js) — E2'den ÖNCE: stok_yetersiz / limit iki kipte de gelir, ayrımı 53 yapar */
+    if (e4) return e4;
     const e2 = typeof boyaDepoHataMetni === 'function' ? boyaDepoHataMetni(r) : null;   /* E2 depo hataları (52-boya-depo.js) */
     if (e2) return e2;
+    const e3 = typeof boyaFasonHataMetni === 'function' ? boyaFasonHataMetni(r) : null;   /* E3a fason hataları (54-boya-donus.js): fason_tamir sınırı, iç fason reddi, hedef / fason_kaynak alanları */
+    if (e3) return e3;
     const alan = BOYA_ALAN_AD[r.alan] || r.alan || '';
     const ek = r.mesaj ? ` (${r.mesaj})` : '';
     switch (r.err) {
@@ -64331,6 +64888,8 @@ async function boyaIslemYap(islem, govde, opt) {
     const b = _boya;
     if (b.mesgul) return { ok: false, err: 'mesgul' };
     b.mesgul = true;
+    /* E3a (O15): fason hedefi / kaynağı olan istek fason akışını da değiştirir → "fason akışı değişti" haberi (açık seçenek verilmediyse) */
+    if (govde && (govde.hedef || govde.fason_kaynak) && !(opt && opt.tablolar) && typeof boyaFasonOpt === 'function') opt = Object.assign({}, opt, { tablolar: boyaFasonOpt('').tablolar });   // tablo adı 54'te
     try {
         let r = await boyaYaz(islem, govde, opt);
         if (r && r.err === 'eksi') {
@@ -64382,7 +64941,8 @@ async function boyaYukleGercek() {
         b.gruplar = b.grupKurulu ? (grupSonuc.data || []).map(g => Object.assign(g, { firma_ad: boyaBuyuk(g.firma_ad) })) : [];
         b.kurulu = true; b.hata = '';
         b.isler = (sonuc[0].data || []).map(i => Object.assign(i, { firma_ad: boyaBuyuk(i.firma_ad) }));
-        b.renkler = (sonuc[1].data || []).slice().sort((x, y) => String(x.ad).localeCompare(String(y.ad), 'tr'));
+        if (typeof boyaIplikKuruluBildir === 'function') boyaIplikKuruluBildir(b.isler);   /* E4 (53): v_boya_is'te renk_kart sütunu varsa SQL 32 kurulu — ek istek YOK */
+        b.renkler =(sonuc[1].data || []).slice().sort((x, y) => String(x.ad).localeCompare(String(y.ad), 'tr'));
         b.renkKodlari = sonuc[2].data || [];
         b.talimatlar = sonuc[3].data || [];
         b.firmalar = (sonuc[4].data || []).map(f => Object.assign(f, { ad: boyaBuyuk(f.ad) })).sort((x, y) => String(x.ad).localeCompare(String(y.ad), 'tr'));
@@ -64413,6 +64973,7 @@ async function boyaHareketleriOku(isId, zorla) {
     if (error) { b.hata = String(error.message || error).slice(0, 200); return eski ? eski.satirlar : []; }
     b.hareketler.set(k, { zaman: Date.now(), satirlar: data || [] });
     if (typeof boyaDepoKuruluBildir === 'function') boyaDepoKuruluBildir(data);   /* select('*') depo_kaynak getiriyorsa SQL 30 kurulu (E2, ek istek YOK) */
+    if (typeof boyaFasonKuruluBildir === 'function') boyaFasonKuruluBildir(data);   /* E3a: fason_fgid kolonu varsa SQL 31 kurulu — ek istek YOK */
     return data || [];
 }
 /** Grubun hareketleri: grup satırları (teslim / dışarıdan teslim / iade) + renklerinin satırları (dönüş / tamir), iptaller dahil; 60 sn önbellek (anahtar g<id>) */
@@ -64425,6 +64986,7 @@ async function boyaGrupHareketleriOku(grupId, zorla) {
     if (error) { b.hata = String(error.message || error).slice(0, 200); return eski ? eski.satirlar : []; }
     b.hareketler.set(k, { zaman: Date.now(), satirlar: data || [] });
     if (typeof boyaDepoKuruluBildir === 'function') boyaDepoKuruluBildir(data);   /* E2: kolon varsa kurulu — ek istek YOK */
+    if (typeof boyaFasonKuruluBildir === 'function') boyaFasonKuruluBildir(data);   /* E3a: aynı biçimde SQL 31 */
     if (typeof boyaDepoSfYukle === 'function') boyaDepoSfYukle(data);             /* E2: kurulu kipte teslim satırlarının SF numaraları, grup başına TEK toplu istek (beklenmez) */
     return data || [];
 }
@@ -64435,6 +64997,11 @@ function boyaHareketYer(tur, hedef) {
     if (boyaGrupKipi() && gruba) return { grup_id: Number(hedef.grupId) };
     return { is_id: Number(hedef.isId) };
 }
+/* ── E3a · boyahane → fason (ekran parçaları 54'te) ─────────────────────── */
+/** O14: fason dönüş kipi = depo kipi + SQL 31 (54 boyaFasonKurulu). Burada durur: depo kipini yalnız 50 / 52 sorar */
+function boyaFasonKipiAcik() { return typeof boyaDepoKipiAcik === 'function' && boyaDepoKipiAcik() && typeof boyaFasonKurulu === 'function' && boyaFasonKurulu(); }
+/** "→ Fasona gönder" (54): hedefsiz kumaş dönüşüne sonradan hedef — yazma yine boyaIslemYap'tan, 54 kendi yazma yolunu açmaz */
+function boyaHareketHedefYaz(id, ek, opt) { return boyaIslemYap('HAREKET_DUZELT', Object.assign({ id }, ek), opt); }
 /** Talimattaki işler (PDF için taze, yükteki 180 günlük pencereye bağlı değil) */
 async function boyaTalimatIsleriOku(talimatId) {
     const { data, error } = await sb.from('v_boya_is').select('*').eq('talimat_id', Number(talimatId)).order('id');
@@ -64884,7 +65451,8 @@ function boyaSiparisSatirHtml(s, bugun) {
 function boyaSiparisIcHtml(s) {
     if (boyaGrupKipi()) {
         if (!s.gruplar.length) return `<div style="padding:10px;color:var(--text3);font-size:11px">Bu siparişin grubu yok.</div>`;
-        return s.gruplar.slice().sort((a, b) => ((a.durum === 'ACIK') ? 0 : 1) - ((b.durum === 'ACIK') ? 0 : 1) || a.id - b.id).map(g => boyaGrupHtml(g, s)).join('');
+        return s.gruplar.slice().sort((a, b) => ((a.durum === 'ACIK') ? 0 : 1) - ((b.durum === 'ACIK') ? 0 : 1) || a.id - b.id).map(g => boyaGrupHtml(g, s)).join('')
+            + (typeof boyaFasonKalemKontrolHtml === 'function' ? boyaFasonKalemKontrolHtml(s.siparis_id) : '');   /* E3a (54): ağaçlı siparişte kalem kalem fason kumaş kontrolü (yalnız okur) */
     }
     const bugun = boyaBugun(), sag = 'text-align:right';
     const sira = { ACIK: 0, BITTI: 1, IPTAL: 2 };
@@ -64999,7 +65567,7 @@ function boyaRenkBilgiHtml(i) {
     const bag = boyaBagGuncel(i);
     const bagUyari = bag && !bag.ayni ? ` <span class="boya-bag-uyari" title="${pdfEsc(bag.guncel ? 'Kalem sonradan değişmiş: ' + bag.guncel : 'Kalem sonradan silinmiş ya da değişmiş (güncel karşılığı yok)')}" style="color:var(--amber-c);cursor:help">⚠</span>` : '';
     return `<b>${pdfEsc(i.no)}</b> <span class="pill ${d[1]}" style="font-size:8px">${d[0]}</span>
-        <span><b>${pdfEsc(i.renk_ad)}</b>${i.renk_kod ? ` <span style="font-size:9px;color:var(--text3)">${pdfEsc(i.renk_kod)}</span>` : ''}</span>
+        <span><b>${pdfEsc(i.renk_ad)}</b>${i.renk_kod ? ` <span style="font-size:9px;color:var(--text3)">${pdfEsc(i.renk_kod)}</span>` : ''}${typeof boyaIplikRenkKartHtml === 'function' ? ' ' + boyaIplikRenkKartHtml(i) : ''}</span>
         <span style="font-size:10px;color:var(--text3);max-width:240px;overflow-wrap:anywhere">${pdfEsc(i.bag_ozet || 'Simteks stok')}${bagUyari}</span>
         <span><span style="color:var(--text3)">plan</span> ${boyaMtKgMetin(i.plan_mt, i.plan_kg, km)}</span>
         <span><span style="color:var(--text3)">gelen</span> <b>${boyaMtKgMetin(i.net_gelen_mt, i.net_gelen_kg, km)}</b></span>
@@ -65010,7 +65578,8 @@ function boyaRenkBilgiHtml(i) {
 function boyaRenkDugmeHtml(i) {
     const id = Number(i.id), sahip = boyaSahipMi(i);
     if (i.durum === 'ACIK') {
-        return boyaDugmeKucuk('🎨 Dönüş', `boyaHareketFormAc({isId:${id}},'DONUS')`) + boyaDugmeKucuk('🔧 Tamir', `boyaHareketFormAc({isId:${id}},'TAMIR')`)
+        return (typeof boyaIplikRenkDugmeHtml === 'function' ? boyaIplikRenkDugmeHtml(i) : '')   /* E4 (53): iplik işinde renk kartı bağı yoksa "Renk kartı aç" */
+            + boyaDugmeKucuk('🎨 Dönüş', `boyaHareketFormAc({isId:${id}},'DONUS')`) + boyaDugmeKucuk('🔧 Tamir', `boyaHareketFormAc({isId:${id}},'TAMIR')`)
             + boyaDugmeKucuk('✓ Bitti', `boyaBittiAc(${id})`, ';color:var(--emerald-c)')
             + (sahip ? boyaDugmeKucuk('✎ Düzelt', `boyaIsFormAc(${id})`) + boyaDugmeKucuk('İptal', `boyaIsIptal(${id})`, ';color:var(--rose-c)') : '');
     }
@@ -65173,6 +65742,8 @@ function boyaDefterHtml(i, satirlar, opt) {
     const islemYap = gruplu ? true : i.durum === 'ACIK';
     /* E2 (52): kurulu kipte "Depo" sütunu (bağ boya_hareket'in depo kolonlarından) ve düzelt / sil yetkisi O3; kurulu değilse sütun YOK, kural 1. aşamadaki gibi */
     const depoKolon = gruplu && typeof boyaDepoKipiAcik === 'function' && boyaDepoKipiAcik();
+    /* E3a (54): SQL 31 kurulu kipte kumaş grubunda "Hedef / kaynak" sütunu (fason; kolonlardan) + hedefsiz dönüşte "→ Fasona gönder"; kurulu değilse sütun YOK */
+    const fasonKolon = gruplu && typeof boyaFasonDefterKolonu === 'function' && boyaFasonDefterKolonu(i);
     const satir = (r) => {
         const t = BOYA_HAREKET[r.tur] || { ad: r.tur, ikon: '' };
         const iptal = r.iptal === true;
@@ -65189,11 +65760,11 @@ function boyaDefterHtml(i, satirlar, opt) {
         return `<tr style="border-top:1px solid var(--border)${iptal ? ';opacity:.5;text-decoration:line-through' : ''}">
             <td style="${td};white-space:nowrap">${boyaTarihYaz(r.tarih)}</td><td style="${td};white-space:nowrap">${t.ikon} ${t.ad}</td>${gruplu ? `<td style="${td};white-space:nowrap">${renkAd(r)}</td>` : ''}
             <td style="${sag}">${km && r.mt != null ? boyaFmt(r.mt) : ''}</td><td style="${sag}">${boyaFmt(r.kg)}</td><td style="${td}">${top}</td>
-            <td style="${sag}">${r.mamul_en != null ? boyaFmt(r.mamul_en) : ''}</td><td style="${td}">${pdfEsc(r.parti_no || '')}</td>${depoKolon ? `<td style="${td};white-space:normal;overflow-wrap:anywhere">${pdfEsc(boyaDepoBagMetni(r))}</td>` : ''}<td style="${td};white-space:normal;overflow-wrap:anywhere">${not}</td>
+            <td style="${sag}">${r.mamul_en != null ? boyaFmt(r.mamul_en) : ''}</td><td style="${td}">${pdfEsc(r.parti_no || '')}</td>${depoKolon ? `<td style="${td};white-space:normal;overflow-wrap:anywhere">${pdfEsc(boyaDepoBagMetni(r))}</td>` : ''}${fasonKolon ? `<td style="${td};white-space:normal;overflow-wrap:anywhere">${boyaFasonDefterHucre(r, satirAcikMi(r))}</td>` : ''}<td style="${td};white-space:normal;overflow-wrap:anywhere">${not}</td>
             <td style="${td};font-size:10px;color:var(--text3)">${pdfEsc(r.olusturan_ad || r.olusturan || '')}<div>${boyaZamanYaz(r.olusturma)}</div>${iptalNot}</td><td style="${td};white-space:nowrap;text-align:right">${duz}</td></tr>`;
     };
-    return `<div style="overflow-x:auto;border:1px solid var(--border);border-radius:8px;background:var(--surface)"><table class="dt-table" style="width:100%;font-size:11px;min-width:760px">
-        <thead><tr><th>Tarih</th><th>Tür</th>${gruplu ? '<th>Renk</th>' : ''}<th style="text-align:right">Metre</th><th style="text-align:right">Kg</th><th>Top</th><th style="text-align:right">En</th><th>Parti</th>${depoKolon ? '<th>Depo</th>' : ''}<th>Not</th><th>Kim</th><th></th></tr></thead>
+    return `<div style="overflow-x:auto;border:1px solid var(--border);border-radius:8px;background:var(--surface)"><table class="dt-table" style="width:100%;font-size:11px;min-width:${fasonKolon ? 900 : 760}px">
+        <thead><tr><th>Tarih</th><th>Tür</th>${gruplu ? '<th>Renk</th>' : ''}<th style="text-align:right">Metre</th><th style="text-align:right">Kg</th><th>Top</th><th style="text-align:right">En</th><th>Parti</th>${depoKolon ? '<th>Depo</th>' : ''}${fasonKolon ? '<th>Hedef / kaynak</th>' : ''}<th>Not</th><th>Kim</th><th></th></tr></thead>
         <tbody>${l.map(satir).join('')}</tbody></table></div>`;
 }
 
@@ -65675,8 +66246,19 @@ function boyaAyrintiToggleGarantili(id) {   // yeni açılan işin ayrıntısı 
 /* ── Hareket formu (teslim · dışarıdan teslim · dönüş · tamir · iade; düzelt) ───────────────── */
 /** hedef: eski kipte iş id'si; gruplu kipte { grupId } (teslim / dışarıdan teslim / iade — renk sorulmaz) ya da { isId } (dönüş / tamir — rengin); düzeltmede { grupId, isId } */
 async function boyaHareketFormAc(hedef, tur, hid) {
-    if (!boyaYetkiliMi() || !BOYA_HAREKET[tur]) return;
+    if (!(boyaYetkiliMi() || (typeof boyaSimteksFormIzni === 'function' && boyaSimteksFormIzni(tur))) || !BOYA_HAREKET[tur]) return;   /* E3b (55): Dokuma Depo boyalı satırından tamir */
     if (hedef == null || typeof hedef !== 'object') hedef = { isId: hedef };
+    /* E4 (53-boya-iplik.js): SQL 32 kurulu kipte İPLİK grubunda yeni teslim / iade lot seçimli pencereden, tamir renkli karttan lot seçimli pencereden, dönüş renk kartı varken 50'nin formundan
+       (kaydetmeden önce onay metniyle); kart yoksa "Önce renk kartı açın". Kurulu değilse (SQL 32 yok) hiçbiri devreye girmez — E2 / E1 ekranı AYNEN. Düzeltme (hid) aşağıdaki formdan. */
+    if (!hid && typeof boyaIplikKipiAcik === 'function' && boyaIplikKipiAcik()) {
+        const ii = hedef.isId != null ? boyaIsBul(hedef.isId) : null, gg = boyaGrupBul(hedef.grupId != null ? hedef.grupId : (ii && ii.grup_id));
+        if (gg && gg.tur === 'IPLIK') {
+            if (tur === 'TESLIM') return boyaIplikTeslimAc({ grupId: gg.id });
+            if (tur === 'IADE') return boyaIplikIadeAc({ grupId: gg.id });
+            if (tur === 'TAMIR' && ii) return boyaIplikTamirAc(ii.id);
+            if (tur === 'DONUS' && ii && ii.durum === 'ACIK' && boyaIplikRenkKartiGerekli(ii)) { boyaIplikRenkKartiGerekPencere(ii); return; }
+        }
+    }
     /* E2 (52-boya-depo.js): kurulu kipte yeni teslim / iade / dışarıdan teslim kaynak seçimli pencereden girilir (kapı depo kaynağı ister); kurulu değilse E1 penceresi AYNEN */
     if (!hid && typeof boyaDepoKipiAcik === 'function' && boyaDepoKipiAcik() && (tur === 'TESLIM' || tur === 'DIS_TESLIM' || tur === 'IADE')) return boyaDepoHareketFormAc(hedef, tur);
     let i = hedef.isId != null ? boyaIsBul(hedef.isId) : null, g = null, satirlar;
@@ -65706,7 +66288,9 @@ async function boyaHareketFormAc(hedef, tur, hid) {
     const toplar = h && Array.isArray(h.toplar) && h.toplar.length
         ? h.toplar.map(t => ({ mt: s(t.mt), kg: s(t.kg), k2: t.k2 === true, parti: s(t.parti) === s(h.parti_no) ? '' : s(t.parti) }))
         : [{ mt: '', kg: '', k2: false, parti: '' }];
-    _boya.form = { tur: 'HAREKET', isId: i ? i.id : null, grupId: g ? g.id : null, hTur: tur, hid: hid || null, v, toplar };
+    /* E3a (54): SQL 31 kurulu kipte kumaş dönüşü / tamirinde "Mal nereye gitti / nereden gidiyor" bölümü; değilse null (form AYNEN) */
+    const fason = g && i && typeof boyaFasonFormHazirla === 'function' ? await boyaFasonFormHazirla(i, tur, h, satirlar) : null;
+    _boya.form = { tur: 'HAREKET', isId: i ? i.id : null, grupId: g ? g.id : null, hTur: tur, hid: hid || null, v, toplar, fason };
     boyaHareketFormCiz();
 }
 function boyaHareketFormCiz() {
@@ -65740,16 +66324,16 @@ function boyaHareketFormCiz() {
             ${tur === 'DIS_TESLIM' ? boyaAlan('bhf-kaynak', 'Kaynak (nereden)', v.kaynak, { ph: 'ör. fason dokuma, başka depo' }) : ''}
             ${boyaAlan('bhf-aciklama', 'Açıklama', v.aciklama, { iki: true })}`;
     }
-    const topBolum = tur === 'DONUS' ? `<div><div style="font-size:10px;font-weight:800;color:var(--text2);text-transform:uppercase;margin-bottom:4px">Toplar</div>
+    const topBolum = tur === 'DONUS' ? `<div><div style="font-size:10px;font-weight:800;color:var(--text2);text-transform:uppercase;margin-bottom:4px">${km ? 'Toplar' : 'Çuval / bobin'}</div>
         <div id="bhf-toplar"></div>
-        <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap"><button type="button" class="btn-pro btn-ghost-pro" style="padding:4px 10px;font-size:11px" onclick="boyaTopEkle()">＋ Top ekle</button>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap"><button type="button" class="btn-pro btn-ghost-pro" style="padding:4px 10px;font-size:11px" onclick="boyaTopEkle()">${km ? '＋ Top ekle' : '＋ Çuval / bobin ekle'}</button>
             <span id="bhf-toplam" style="font-size:11px;font-family:'DM Mono',monospace;color:var(--text2)"></span></div></div>` : '';
     const baslik = grupaYazilir
         ? [`${duz ? 'Hareketi düzelt — ' : ''}${m.ad} — ${g.malzeme_kod} · ${g.firma_ad}`, pdfEsc(`${g.malzeme_ad || g.malzeme_kod} · ${g.siparis_id != null ? ((boyaSiparisIdBul(g.siparis_id) || {}).sno || '#' + g.siparis_id) : 'Simteks stok'}${g.kumas_id ? ' · kumaş ' + g.kumas_id : ''} — grubun hareketi, renk sorulmaz`)]
         : [`${duz ? 'Hareketi düzelt — ' : ''}${m.ad} — ${i.no}`, pdfEsc(`${i.firma_ad} · ${i.malzeme_ad || i.malzeme_kod} · ${i.renk_ad}`)];
     const html = boyaPencereBaslik(m.ikon, pdfEsc(baslik[0]), baslik[1])
         + `<div style="display:flex;flex-direction:column;gap:12px">${ozet}${uyari}
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">${alanlar}</div>${topBolum}
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">${alanlar}</div>${topBolum}${f.fason ? '<div id="bhf-fason"></div>' : ''}
         <div id="boya-form-hata" style="display:none;font-size:12px;color:var(--rose-c)"></div>
         <div style="display:flex;gap:8px;justify-content:flex-end">
             <button type="button" class="btn-pro btn-ghost-pro" style="padding:8px 14px" onclick="boyaPencereKapat()">Vazgeç</button>
@@ -65757,6 +66341,7 @@ function boyaHareketFormCiz() {
         </div></div>`;
     boyaPencereAc(html, tur === 'DONUS' ? 860 : 700);
     if (tur === 'DONUS') boyaTopCiz();
+    if (f.fason) boyaFasonBolumCiz();   /* E3a (54) */
 }
 /** Top tablosu: satırlar form durumunda (f.toplar), kutular her yeniden çizimden önce okunur */
 function boyaTopOku() {
@@ -65806,7 +66391,7 @@ function boyaTopToplamCiz() {
         n++; kg += tkg > 0 ? tkg : 0; mt += tmt > 0 ? tmt : 0;
         if ((g('bhf-t2-') || {}).checked) { k2kg += tkg > 0 ? tkg : 0; k2mt += tmt > 0 ? tmt : 0; }
     });
-    o.textContent = `${n} top · ${km ? boyaFmt(mt) + ' m · ' : ''}${boyaFmt(kg)} kg${k2kg > 0 ? ` · 2. kalite ${km ? boyaFmt(k2mt) + ' m · ' : ''}${boyaFmt(k2kg)} kg` : ''}`;
+    o.textContent = `${n} ${km ? 'top' : 'çuval / bobin'} · ${km ? boyaFmt(mt) + ' m · ' : ''}${boyaFmt(kg)} kg${k2kg > 0 ? ` · 2. kalite ${km ? boyaFmt(k2mt) + ' m · ' : ''}${boyaFmt(k2kg)} kg` : ''}`;
 }
 async function boyaHareketKaydet() {
     const f = _boya.form;
@@ -65831,14 +66416,14 @@ async function boyaHareketKaydet() {
         for (let n = 0; n < f.toplar.length; n++) {
             const t = f.toplar[n], tkg = boyaSayi(t.kg), tmt = km ? boyaSayi(t.mt) : null;
             if ((t.kg === '' || t.kg == null) && (!km || t.mt === '' || t.mt == null) && f.toplar.length > 1) continue;   // boş satır atlanır
-            if (Number.isNaN(tkg) || !(tkg > 0)) return boyaFormHata(`Top ${n + 1}: kg zorunlu (sıfırdan büyük).`);
+            if (Number.isNaN(tkg) || !(tkg > 0)) return boyaFormHata(`${km ? 'Top' : 'Çuval / bobin'} ${n + 1}: kg zorunlu (sıfırdan büyük).`);
             if (km && (Number.isNaN(tmt) || !(tmt > 0))) return boyaFormHata(`Top ${n + 1}: metre zorunlu (sıfırdan büyük).`);
             const x = { sira: toplar.length + 1, kg: tkg, k2: !!t.k2 };
             if (km) x.mt = tmt;
             if (String(t.parti || '').trim()) x.parti = String(t.parti).trim();
             toplar.push(x);
         }
-        if (!toplar.length) return boyaFormHata('En az bir top girin.');
+        if (!toplar.length) return boyaFormHata(km ? 'En az bir top girin.' : 'En az bir çuval / bobin girin.');
         govde.toplar = toplar; govde.parti_no = parti;
     } else {
         const kg = boyaSayi(g('bhf-kg'));
@@ -65855,11 +66440,21 @@ async function boyaHareketKaydet() {
     const hr = duz && gruplu && typeof boyaDepoHareketBul === 'function' ? boyaDepoHareketBul(f.hid) : null;
     const depoHaber = !!hr && typeof boyaDepoBagliMi === 'function' && boyaDepoBagliMi(hr);
     if (hr && typeof boyaDepoKipiAcik === 'function' && boyaDepoKipiAcik() && !boyaDepoDuzeltYetkiliMi(hr)) return boyaFormHata('Bu hareketi düzeltme yetkiniz yok (giren kişi ya da yönetici; depo bağlı teslimde o deponun yetkisi de gerekir).');
+    /* E3a (54): kumaş dönüşü / tamirinin fason hedefi / kaynağı — istek alanı (hedef / fason_kaynak), onay metni, fason eşi cümlesi */
+    let fs = null;
+    if (f.fason && typeof boyaFasonIstekAlani === 'function') {
+        fs = boyaFasonIstekAlani(f.fason, tur === 'DONUS' ? govde.toplar.reduce((a, t) => a + (Number(t.mt) || 0), 0) : govde.mt, tur === 'DONUS' ? { parti: govde.parti_no, toplar: govde.toplar } : null);
+        if (fs.hata) return boyaFormHata(fs.hata);
+        Object.assign(govde, fs.ek);
+    }
+    const fasonHaber = fs ? fs.fasonlu : !!(hr && hr.fason_fgid);
+    const simteksHaber = fs ? !!fs.simtekli : !!(hr && typeof boyaSimteksSatiriMi === 'function' && boyaSimteksSatiriMi(hr));   /* E3b (55): kumaş stoğu haberi */
     if (duz) {
-        const n = await boyaMetinSor({ baslik: 'Hareketi düzelt', etiket: 'Neden (isteğe bağlı)', ph: 'ör. yanlış miktar girilmiş', tamam: 'Düzelt', mesaj: hr && typeof boyaDepoDuzeltOnayMesaji === 'function' ? boyaDepoDuzeltOnayMesaji(hr, 'duzelt') : '' });
+        const es = [hr && typeof boyaDepoDuzeltOnayMesaji === 'function' ? boyaDepoDuzeltOnayMesaji(hr, 'duzelt') : '', fs ? fs.esMetni : ''].filter(Boolean).join(' ');
+        const n = await boyaMetinSor({ baslik: 'Hareketi düzelt', etiket: 'Neden (isteğe bağlı)', ph: 'ör. yanlış miktar girilmiş', tamam: 'Düzelt', mesaj: es });
         if (n == null) return;
         neden = n;
-    }
+    } else if (fs && fs.onay && !(await erpAskConfirm(fs.onay + '. Kaydedilsin mi?'))) return;
     /* teslim (gruplu kip): toplam teslim grubun renk planları toplamını aşacaksa SORULUR (engel değil — karar 12) */
     if (gruplu && !duz && (tur === 'TESLIM' || tur === 'DIS_TESLIM')) {
         const planlar = boyaGrupRenkleri(gr.id).filter(x => x.durum !== 'IPTAL');
@@ -65872,26 +66467,39 @@ async function boyaHareketKaydet() {
             if (!evet) return;
         }
     }
+    /* E4 (53): iplik dönüşü renkli karta GİRİŞ yazar — yeni dönüşte kaydetmeden önce onay metni (düzeltmede neden penceresi eşi zaten söyler); iplik deposu haberi 53'ten */
+    const iplikDonus = !duz && gruplu && tur === 'DONUS' && gr.tur === 'IPLIK' && typeof boyaIplikKipiAcik === 'function' && boyaIplikKipiAcik();
+    if (iplikDonus && !(await boyaIplikDonusOnay(i, govde.toplar))) return;
     boyaDugme('bhf-kaydet', true);
+    let opt = depoHaber ? boyaDepoOpt(neden, hr) : (fasonHaber ? boyaFasonOpt(neden) : { neden });
+    if (depoHaber && fasonHaber) opt.tablolar = [...new Set([...(opt.tablolar || []), ...boyaFasonOpt('').tablolar])];
+    if (simteksHaber) opt = boyaSimteksOpt(opt, tur);   /* E3b (O18 / O6) */
     const r = duz
-        ? await boyaIslemYap('HAREKET_DUZELT', Object.assign({ id: f.hid }, govde), depoHaber ? boyaDepoOpt(neden) : { neden })
-        : await boyaIslemYap('HAREKET_EKLE', Object.assign({ tur }, boyaHareketYer(tur, { grupId: f.grupId, isId: f.isId }), govde));
+        ? await boyaIslemYap('HAREKET_DUZELT', Object.assign({ id: f.hid }, govde), opt)
+        : await boyaIslemYap('HAREKET_EKLE', Object.assign({ tur }, boyaHareketYer(tur, { grupId: f.grupId, isId: f.isId }), govde), simteksHaber ? opt : undefined);
     boyaDugme('bhf-kaydet', false);
     if (!r || !r.ok) return boyaFormHata(boyaHataMetni(r));
-    if (depoHaber) boyaDepoYazdiktanSonra();
-    const ozet = tur === 'DONUS' ? ` · ${r.top_adet} top${km ? ' · ' + boyaFmt(r.mt) + ' m' : ''} · ${boyaFmt(r.kg)} kg` : '';
+    if (depoHaber) boyaDepoYazdiktanSonra(hr);
+    else if (iplikDonus) boyaIplikYazdiktanSonra(true);
+    if (fasonHaber) boyaFasonYazdiktanSonra();
+    if (simteksHaber) boyaSimteksYazdiktanSonra();
+    const ozet = tur === 'DONUS' ? ` · ${r.top_adet} ${km ? 'top' : 'çuval / bobin'}${km ? ' · ' + boyaFmt(r.mt) + ' m' : ''} · ${boyaFmt(r.kg)} kg` : '';
     await boyaYazdiktanSonra(i ? i.id : null, `✓ ${BOYA_HAREKET[tur].ad} ${duz ? 'düzeltildi' : 'kaydedildi'}${ozet}`, gruplu ? gr.id : null);
+    if (fs && fs.musteri) await boyaSimteksMusteriAdim(fs.st, r, govde.toplar);   /* E3b (O13): müşteri ikinci adımı */
 }
 async function boyaHareketSil(id) {
     /* E2 (52): depo bağlı hareketin eşi de silinir → onay metni, yetki (O3, işlem başında da), "kumas_stok değişti" haberi */
     const hr = typeof boyaDepoHareketBul === 'function' ? boyaDepoHareketBul(id) : null;
     const depoHaber = !!hr && typeof boyaDepoBagliMi === 'function' && boyaDepoBagliMi(hr);
     if (hr && typeof boyaDepoKipiAcik === 'function' && boyaDepoKipiAcik() && !boyaDepoDuzeltYetkiliMi(hr)) { erpToast('Bu hareketi silmek için yetkiniz yok (giren kişi ya da yönetici; depo bağlı teslimde o deponun yetkisi de gerekir).', 'error', 6000); return; }
-    const neden = await boyaMetinSor({ baslik: 'Hareketi sil', etiket: 'Neden (isteğe bağlı)', tamam: 'Sil', mesaj: hr && typeof boyaDepoDuzeltOnayMesaji === 'function' ? boyaDepoDuzeltOnayMesaji(hr, 'sil') : '' });
+    const fasonlu = !!(hr && hr.fason_fgid);   /* E3a (54): fasonlu dönüş / tamirin silinmesi fason kaydını da siler */
+    const es = [hr && typeof boyaDepoDuzeltOnayMesaji === 'function' ? boyaDepoDuzeltOnayMesaji(hr, 'sil') : '', fasonlu ? boyaFasonSilMetni(hr) : ''].filter(Boolean).join(' ');
+    const neden = await boyaMetinSor({ baslik: 'Hareketi sil', etiket: 'Neden (isteğe bağlı)', tamam: 'Sil', mesaj: es });
     if (neden == null) return;
-    const r = await boyaIslemYap('HAREKET_SIL', { id: Number(id) }, depoHaber ? boyaDepoOpt(neden) : { neden });
+    const r = await boyaIslemYap('HAREKET_SIL', { id: Number(id) }, depoHaber ? boyaDepoOpt(neden, hr) : (fasonlu ? boyaFasonOpt(neden) : { neden }));
     if (!r || !r.ok) { erpToast(boyaHataMetni(r), 'error', 6000); return; }
-    if (depoHaber) boyaDepoYazdiktanSonra();
+    if (depoHaber) boyaDepoYazdiktanSonra(hr);
+    if (fasonlu) boyaFasonYazdiktanSonra();
     await boyaYazdiktanSonra(_boya.acikIs, '✓ Hareket silindi (iptal işaretlendi)', r.grup_id != null ? r.grup_id : null);
 }
 
@@ -66578,16 +67186,20 @@ function boyaDepoEkranTazele() {
 }
 
 /* ── Yazma ──────────────────────────────────────────────────────────────── */
-/** Tek kapı isteği: depo yetkisi (Dokuma Depo kullanıcısı BOYA_TAKIP'siz de yazar — asıl denetim kapıda) + 'kumas_stok' haberi (O5) */
+/** Depo yetkisi seçeneği — gevşemenin TEK yeri (Dokuma Depo kullanıcısı BOYA_TAKIP'siz de yazar, asıl denetim kapıda) + 'kumas_stok' haberi (O5).
+ *  Kullananlar: boyaDepoYaz ve (E3b O6) 55'te yalnız Simteks'ten tamire gönderim */
+function boyaDepoYetkiliOpt(opt) { return Object.assign({ depoYetkisi: true, tablolar: ['kumas_stok'] }, opt || {}); }
+/** Tek kapı isteği (depo teslim / iade) */
 function boyaDepoYaz(islem, govde, opt) {
-    return boyaIslemYap(islem, govde, Object.assign({ depoYetkisi: true, tablolar: ['kumas_stok'] }, opt || {}));
+    return boyaIslemYap(islem, govde, boyaDepoYetkiliOpt(opt));
 }
 /** Yazma başarılı: Boyahane önbelleği bayatlar (bir sonraki açılışta taze okunur — ek istek yok), sipariş penceresi bölümü yeniden okunur, depo satırları yenilenir */
-function boyaDepoYazdiktanSonra() {
+function boyaDepoYazdiktanSonra(r) {
+    if (r && r.depo_kaynak === 'IPLIK_DEPO' && typeof boyaIplikYazdiktanSonra === 'function') { boyaIplikYazdiktanSonra(); return; }   // E4: iplik deposuna bağlı hareketin düzeltmesi / silmesi (53)
     try { _boya.zaman = 0; _boya.hareketler.clear(); } catch (e) { /* 50 yüklenmemişse */ }
     try { _boyaSip = {}; } catch (e) { /* aynı */ }
     try { _dokumaDepoKdSatirlariCache = []; } catch (e) { /* aynı */ }
-    if (typeof erpSyncTablesBackground === 'function') erpSyncTablesBackground(['kumas_stok']);   // iplik_stok E2'de gereksiz yük (iplik E4'te gelince eklenir)
+    if (typeof erpSyncTablesBackground === 'function') erpSyncTablesBackground(['kumas_stok']);   // iplik deposu hareketinde yukarıdaki dal (53)
 }
 async function boyaDepoEkraniYenile() {
     if (typeof appMode === 'undefined' || typeof dokumaDepoYenileAktifEkran !== 'function') return;
@@ -67086,6 +67698,7 @@ async function boyaDepoDokumaSatirlari(grup, yukle) {
     }
     const satirlar = [];
     for (const row of liste || []) {
+        if (row && row._kaynak === 'BOYALI') continue;   // E3b: boyalı mal Boyahane'ye teslim edilmez (tamir ayrı yoldan, 55)
         const keys = Object.keys(row.kalem_kalan || {});
         if (!keys.length || keys.some(a => String(a).split('|')[0] !== sid)) continue;
         if (boyaDepoKodNorm(row.stok_kodu) !== kod) continue;
@@ -67320,9 +67933,11 @@ async function boyaDepoFormKaydet() {
 /* ── Defter "Depo" sütunu · bağ boya_hareket'in depo kolonlarından ─────── */
 function boyaDepoBagMetni(r) {
     if (!r || !r.depo_kaynak) return '';
+    if (r.depo_kaynak === 'IPLIK_DEPO') return typeof boyaIplikBagMetni === 'function' ? boyaIplikBagMetni(r) : 'İplik deposu';   // E4 (53)
     const sf = [...new Set((Array.isArray(r.depo_ids) ? r.depo_ids : []).map(id => _boyaDepo.sfMap.get(String(id))).filter(Boolean))].join(', ');
     if (r.depo_kaynak === 'DOKUMA_DEPO') return ['Dokuma Depo', r.dd_kalem_idx != null ? `${Number(r.dd_kalem_idx) + 1}. kalem` : 'birden çok kalem', sf].filter(Boolean).join(' · ');
     if (r.depo_kaynak === 'GENEL_DEPO') return ['Simteks stok', r.stok_kodu, r.lot_no ? 'lot ' + r.lot_no : '', sf].filter(Boolean).join(' · ');
+    if (r.depo_kaynak === 'SIMTEKS_DEPO') return 'Dokuma Depo (boyalı)';   // E3b: tamir
     if (r.depo_kaynak === 'DIS') return 'Dışarıdan';
     return '';
 }
@@ -67330,7 +67945,7 @@ function boyaDepoBagMetni(r) {
 async function boyaDepoSfYukle(satirlar) {
     if (!boyaDepoKurulu() || typeof sb === 'undefined' || !sb) return;
     const m = _boyaDepo.sfMap, sorulan = _boyaDepo.sfSorulan, ids = [];
-    (satirlar || []).forEach((r) => { if (r && r.tur === 'TESLIM' && r.iptal !== true && Array.isArray(r.depo_ids)) r.depo_ids.forEach((id) => { const k = String(id); if (!sorulan.has(k)) { sorulan.add(k); ids.push(k); } }); });
+    (satirlar || []).forEach((r) => { if (r && r.tur === 'TESLIM' && r.iptal !== true && r.depo_kaynak !== 'IPLIK_DEPO' && Array.isArray(r.depo_ids)) r.depo_ids.forEach((id) => { const k = String(id); if (!sorulan.has(k)) { sorulan.add(k); ids.push(k); } }); });
     if (!ids.length) return;
     let yeni = false;
     for (let i = 0; i < ids.length; i += 100) {
@@ -67352,6 +67967,8 @@ function boyaDepoDuzeltYetkiliMi(r) {
     if (!boyaSahipMi(r)) return false;
     if (!boyaDepoKurulu() || !r || !r.depo_kaynak) return true;
     if (boyaYonetici()) return true;
+    if (r.depo_kaynak === 'IPLIK_DEPO' && typeof boyaIplikDuzeltYetkiliMi === 'function') return boyaIplikDuzeltYetkiliMi(r);   // E4 (53)
+    if (r.depo_kaynak === 'SIMTEKS_DEPO' && typeof boyaSimteksTamirYetkiliMi === 'function') return boyaSimteksTamirYetkiliMi();   // E3b (55): Dokuma Depo ekranı da
     if (r.tur === 'TESLIM') {
         if (r.depo_kaynak === 'DOKUMA_DEPO') return boyaDepoDdYetkili();
         if (r.depo_kaynak === 'GENEL_DEPO') return boyaYetkiliMi() || (typeof erpUserCan === 'function' && erpUserCan('KUMAS') === true);
@@ -67361,6 +67978,8 @@ function boyaDepoDuzeltYetkiliMi(r) {
 /** Onay penceresine eklenecek cümle: depo bağlı hareketin eşi de değişir; '' = eşi yok */
 function boyaDepoDuzeltOnayMesaji(r, islem) {
     if (!boyaDepoKurulu() || !boyaDepoBagliMi(r)) return '';
+    if (r.depo_kaynak === 'IPLIK_DEPO') return typeof boyaIplikDuzeltOnayMesaji === 'function' ? boyaIplikDuzeltOnayMesaji(r, islem) : '';   // E4 (53)
+    if (typeof boyaSimteksSatiriMi === 'function' && boyaSimteksSatiriMi(r)) return boyaSimteksDuzeltOnayMesaji(r, islem);   // E3b (55): boyalı depo satırı
     const sil = islem === 'sil', iade = r.tur === 'IADE';
     if (r.depo_kaynak === 'DOKUMA_DEPO') {
         if (iade) return sil ? "Dokuma Depo'ya geri giren iade satırı da silinecek (Dokuma Depo kalanı geri düşer)." : "Dokuma Depo'ya geri giren iade satırı da düzelecek (Dokuma Depo kalanı buna göre değişir).";
@@ -67373,10 +67992,1547 @@ function boyaDepoDuzeltOnayMesaji(r, islem) {
     return '';
 }
 /** Depo bağlı düzelt / sil yazma seçenekleri: neden + "kumaş stoğu değişti" haberi (O5) — tablo adı 50'de geçmez, burada */
-function boyaDepoOpt(neden) { return { neden, tablolar: ['kumas_stok'] }; }
+function boyaDepoOpt(neden, r) { return r && r.depo_kaynak === 'IPLIK_DEPO' && typeof boyaIplikOpt === 'function' ? boyaIplikOpt(neden) : { neden, tablolar: ['kumas_stok'] }; }   // E4: iplik deposuna bağlı hareket → 53 (iplik deposu haberi)
 /** Düzelt / sil için hareket satırını yüklü önbellekten bulur (gruplu kip) */
 function boyaDepoHareketBul(id) {
     let bulunan = null;
     _boya.hareketler.forEach((v) => { const x = (v.satirlar || []).find(h => String(h.id) === String(id)); if (x) bulunan = x; });
     return bulunan;
+}
+/* BOYAHANE — E4 (27.11.2026): İPLİK DEPOSU ↔ BOYAHANE — iplik grubunda teslim / iade, renkli iplik kartı, dönüş / tamir (yalnız masaüstü; tablet / mobil YAPMAZ).
+   Kod haritası: docs/BOYAHANE-ENT-4-KOD-HARITASI.md (bölüm 4, 14) · SQL: supabase/yapi-adim/32-boya-iplik (kapı erp_boya_yaz 4. sürüm — iç içe iplik kapısı erp_iplik_yaz ekran BOYAHANE).
+   · YAZMA yalnız 50'deki boyaIslemYap → boyaYaz → yapiRpc üzerinden (TEK kapı isteği: iplik deposu satırları + boya hareketi + sevk fişi TEK işlemde, hepsi ya da hiçbiri);
+     bu dosyada .insert / .update / .upsert / .delete / sb.rpc / yapiIplikYaz YOK. Yazma kapıya başarıyla gidince 'iplik_stok' haberi yayınlanır — iplik depo ekranları ~1 sn'de görür.
+   · İplik deposu satırlarının METNİNİ program KURMAZ: yalnız lot + kg (+ çuval) yollanır; etiketler, fiş, firma, kart bilgisi kapıda kurulur.
+   · Lot listesi / lot yazımı / net: programın yüklü iplik verisinden (dataCache.iplik_stok + iplikBakiyeIndexAl) — pencere AÇILIŞINDA ağ isteği YOK (veri yüklü değilse TEK okuma);
+     grup / iş Boyahane ekranının zaten okuduğu _boya.gruplar / _boya.isler'den. Kopya bakiye hesabı DEĞİL: yalnız seçenek (bakiye = iplikBakiyeIndexAl; net = kapının erp_boya_iplik_lot_net kuralının gösterimi) — SINIR kapıdadır.
+   · İKİ KİP: boyaIplikKurulu() (TEK yer) SQL 32 kurulu mu der (boya_is.renk_kart); kurulu değilse iplik grubunda yalnız "Dışarıdan teslim" / dışarıdan iade (E1 / E2 ekranı AYNEN).
+   Bütün adlar boyaIplik önekli (başka dosyada aynı ad yok). */
+
+let _boyaIplik = {
+    kurulu: null,        // null = bilinmiyor · true (SQL 32: boya_is.renk_kart var) · false
+    zaman: 0,            // son yoklama / bildirim zamanı
+    sorgu: null,         // sürmekte olan yoklama
+    istek: 0,            // ölçüm: kurulum yoklaması sayısı
+    grupMemo: null       // { zaman, liste } — Boyahane ekranı yüklü değilken açık iplik grupları (15 sn; iplik depo formundan açılan pencere için tek okuma)
+};
+
+/* ── Kurulu mu (TEK yer) ──────────────────────────────────────────────────
+   SQL 32 kuruluysa boya_is'te renk_kart kolonu vardır (v_boya_is son kolonu). Boyahane ekranı v_boya_is'i okuyunca durum ek istek AÇMADAN anlaşılır (boyaIplikKuruluBildir);
+   ekran hiç açılmadıysa tek küçük istek (boya_is?select=renk_kart&limit=1; 42703 = kurulu DEĞİL), 10 dk önbellek. Bilinmezken / hata → kurulu DEĞİL (iplikte Boyahane seçeneği görünmez).
+   Mobilde (ERP_MOBIL_LITE) hiç sorulmaz. */
+function boyaIplikMobilMi() { return typeof window !== 'undefined' && window.ERP_MOBIL_LITE === true; }
+function boyaIplikKurulu() {
+    const d = _boyaIplik;
+    if (boyaIplikMobilMi()) return false;
+    const yas = Date.now() - d.zaman;
+    if (!d.sorgu && (d.kurulu === null ? (d.zaman === 0 || yas > 30000) : yas > 600000)) boyaIplikKuruluYokla();   // arka planda; cevabı beklenmez
+    return d.kurulu === true;
+}
+function boyaIplikKuruluYokla() {
+    const d = _boyaIplik;
+    if (d.sorgu) return d.sorgu;
+    if (typeof sb === 'undefined' || !sb || typeof erpCurrentUser === 'undefined' || !erpCurrentUser) return Promise.resolve(d.kurulu === true);
+    d.sorgu = (async () => {
+        let yeni = null;
+        d.istek++;
+        try {
+            const { error } = await sb.from('boya_is').select('renk_kart').limit(1);
+            if (!error) yeni = true;
+            else if ((typeof boyaTabloYokMu === 'function' && boyaTabloYokMu(error)) || /renk_kart|42703/i.test(String(error.code || '') + ' ' + String(error.message || ''))) yeni = false;
+        } catch (e) { /* ağ hatası: bilinmiyor */ }
+        d.zaman = Date.now();
+        if (yeni !== null) d.kurulu = yeni;
+        return d.kurulu === true;
+    })().finally(() => { d.sorgu = null; });
+    return d.sorgu;
+}
+/** Boyahane ekranı v_boya_is'i okuyunca (50 boyaYukleGercek): ilk satırda renk_kart sütunu varsa SQL 32 kurulu, yoksa değil — ek istek YOK (satır yoksa bilgi çıkmaz) */
+function boyaIplikKuruluBildir(satirlar) {
+    if (!Array.isArray(satirlar) || !satirlar.length || !satirlar[0] || typeof satirlar[0] !== 'object') return;
+    _boyaIplik.kurulu = Object.prototype.hasOwnProperty.call(satirlar[0], 'renk_kart');
+    _boyaIplik.zaman = Date.now();
+}
+/** Boyahane ekranında E4 pencereleri / düğmeleri / sütunları bu koşulda açılır: gruplu kip + SQL 30 + SQL 32 */
+function boyaIplikKipiAcik() { return typeof boyaGrupKipi === 'function' && boyaGrupKipi() && boyaIplikKurulu(); }   // SQL 32 kurulu ise SQL 30 da kurulu (32'nin önkoşulu) — boyaDepoKurulu ayrıca sorulmaz
+/** İplik DEPO ekranı (07 formu) için kip: Boyahane ekranı hiç açılmamış olabilir → yalnız SQL 32 kurulu mu (32'nin önkoşulu 29 + 30'dur). boyaIplikKurulu() bilinmiyorsa arka planda yoklar; cevap için boyaIplikDepoKipiBekle() */
+function boyaIplikDepoKipiAcik() { return boyaIplikKurulu(); }
+function boyaIplikDepoKipiBekle() {
+    const k = boyaIplikKurulu();                       // gerekiyorsa yoklamayı başlatır (en çok 10 dk'da bir küçük istek)
+    return _boyaIplik.sorgu ? _boyaIplik.sorgu.then(() => boyaIplikKurulu()) : Promise.resolve(k);
+}
+/** İplik deposu yetkisi (kapı D3: BOYA_TAKIP ya da iplik depo formu listesi = DEPO_HAREKET) — pencere açılırken sorulur, asıl denetim kapıda */
+function boyaIplikDepoYetkiliMi() { return boyaYonetici() || boyaYetkiliMi() || (typeof erpUserCan === 'function' && erpUserCan('DEPO_HAREKET') === true); }
+
+/* ── Yazma (50'deki tek yol) ────────────────────────────────────────────── */
+/** Tek kapı isteği (52 boyaDepoYaz → 50 boyaIslemYap → boyaYaz → tek yapiRpc): iplik deposu "değişti" haberi tablolar ile. Depo yetkisi gevşemesi YALNIZ teslimde (iplik depo kullanıcısı
+    BOYA_TAKIP'siz teslim eder — asıl denetim kapıda); öbür işlemlerde BOYA_TAKIP burada da sorulur (boyaYaz'daki denetimin aynısı). */
+function boyaIplikYaz(islem, govde, opt) {
+    const teslim = islem === 'HAREKET_EKLE' && !!govde && govde.tur === 'TESLIM';
+    if (!teslim && !boyaYetkiliMi()) return Promise.resolve({ ok: false, err: 'yetki' });
+    return boyaDepoYaz(islem, govde, Object.assign({ tablolar: ['iplik_stok'] }, opt || {}));
+}
+/** Düzelt / sil yazma seçenekleri (52 boyaDepoOpt iplik deposuna bağlı hareket için buraya devreder): neden + iplik deposu haberi */
+function boyaIplikOpt(neden) { return { neden, tablolar: ['iplik_stok'] }; }
+/** Yazma başarılı: Boyahane önbelleği bayatlar (ek istek yok), sipariş penceresi bölümü yeniden okunur, iplik verisi tazelenir (lot bakiyeleri) */
+function boyaIplikYazdiktanSonra(haberVer) {
+    try { _boya.zaman = 0; _boya.hareketler.clear(); } catch (e) { /* 50 yüklenmemişse */ }
+    try { _boyaSip = {}; } catch (e) { /* aynı */ }
+    _boyaIplik.grupMemo = null;
+    if (typeof erpSyncTablesBackground === 'function') erpSyncTablesBackground(['iplik_stok']);
+    /* haberVer: 50'nin dönüş yazımı (HAREKET_EKLE çağrısı tek biçimde kalır, "değişti" tablosu veremez) → haber burada; öbür yollar tablolar ile zaten yayınlar */
+    if (haberVer === true) { try { if (typeof _yapi !== 'undefined' && _yapi.ortam && typeof _yapi.ortam.yayinla === 'function') _yapi.ortam.yayinla('iplik_stok'); } catch (e) { /* haber isteğe bağlı */ } }
+}
+
+/* ── Hata metinleri (50 boyaHataMetni önce buraya sorar; E4'e ait değilse null) ───────────────── */
+function boyaIplikHataMetni(r) {
+    if (!r || typeof r !== 'object' || r.ok === true) return null;
+    const ic = r.ic && typeof r.ic === 'object' ? r.ic : null;
+    const kg = (x) => boyaFmt(x) + ' kg';
+    switch (r.err) {
+        case 'eksi_bakiye': {   // iç iplik kapısı: lot bakiyesi eksiye düşüyor (teslim)
+            const d = ic || r;
+            return `İplik deposunda ${d.stok_kodu || ''}${d.lot_no ? ' lot ' + d.lot_no : ' (lotsuz)'} için yalnız ${kg(d.once)} var — bu kadar iplik çıkarılamaz. Miktarı azaltın ya da ekranı yenileyin.`;
+        }
+        case 'stok_yetersiz':   // iplik tamiri: renkli kartın o lotunda yeterli iplik yok (kumaş E2 metni 52'de: mevcut bir nesne)
+            if (r.mevcut != null && typeof r.mevcut === 'object') return null;
+            return `Renkli kartta${r.stok_kodu ? ' (' + r.stok_kodu + ')' : ''}${r.lot_no ? ' lot ' + r.lot_no : ''} yeterli iplik yok: mevcut ${kg(r.mevcut)}. Miktarı azaltın.`;
+        case 'limit':
+            if (r.alan !== 'iade_lot') return null;
+            return `İade / düzeltme, bu gruba ${r.lot_no ? 'lot ' + r.lot_no + ' için' : 'bu lottan'} teslim edilen net miktarı aşıyor (net ${kg(r.net)}). Miktarı azaltın.`;
+        case 'kilitli':
+            if (r.alan === 'renk') return 'Bu işin dönüşü / tamiri var — rengi değiştirilemez. Önce dönüşü silin ya da yeni renk için yeni iş açın.';
+            return null;
+        case 'eksik':
+            if (r.alan === 'renk_kart') return 'Bu işe renkli iplik kartı bağlı değil — önce “Renk kartı aç”.';
+            return null;
+        case 'renk_karti_var': return 'Bu renk için başka bir iplik kartı zaten açılmış — ekranı yenileyip “Renk kartı aç” ile yeniden bağlayın.';
+        case 'ana_kart_yok': case 'kart_yok': return 'Ham ipliğin kartı bulunamadı — iplik kartlarında kontrol edin.';
+        default: return null;
+    }
+}
+
+/* ── Yüklü iplik verisinden okuma (pencere açılışında ağ isteği YOK) ─────── */
+function boyaIplikAnahtar(k) { return String(k == null ? '' : k).trim().toUpperCase(); }
+function boyaIplikLotAnahtar(l) { return String(l == null || String(l) === '' ? 'LOTSUZ' : l).trim().toUpperCase() || 'LOTSUZ'; }
+function boyaIplikSatirlari() { return (typeof dataCache !== 'undefined' && Array.isArray(dataCache.iplik_stok)) ? dataCache.iplik_stok : []; }
+/** İplik hareketleri yüklü değilse (sayfa yeni açıldı / eşitleme sürüyor) TEK okuma (v_iplik_stok = iplik_stok'un birebir satır biçimi; programın iplik önbelleği de buradan dolar); döner true = veri var */
+async function boyaIplikVeriHazir() {
+    if (boyaIplikSatirlari().length) return true;
+    if (typeof sb === 'undefined' || !sb || typeof sbTumSatirlar !== 'function') return false;
+    try {
+        const { data, error } = await sbTumSatirlar(() => sb.from('v_iplik_stok').select('*').order('id'));
+        if (!error && Array.isArray(data) && data.length && !boyaIplikSatirlari().length) dataCache.iplik_stok = data;   // eşitleme bu arada doldurduysa ona dokunulmaz
+    } catch (e) { /* aşağıda kontrol */ }
+    return boyaIplikSatirlari().length > 0;
+}
+/** Bir ipliğin (stok kodu) lot lot bakiyesi — iplikBakiyeIndexAl (programın ana bakiyesi); lot yazımı o lotun EN SON kayıtlı satırındaki yazım (K4); yalnız kg > 0,005 (K3: adet süzgeç değil) */
+function boyaIplikLotlari(kod) {
+    const K = boyaIplikAnahtar(kod);
+    const idx = typeof iplikBakiyeIndexAl === 'function' ? iplikBakiyeIndexAl() : null;
+    const e = idx && typeof idx.get === 'function' ? idx.get(K) : null;
+    if (!e || !e.lots) return [];
+    const kaynak = typeof iplikDepoStokHareketleriHazirla === 'function' ? iplikDepoStokHareketleriHazirla(boyaIplikSatirlari()) : boyaIplikSatirlari();   // kart açılış lotları da (programın bakiye kaynağı)
+    const yazim = new Map();
+    (kaynak || []).forEach((r) => {
+        if (!r || boyaIplikAnahtar(r.stok_kodu) !== K) return;
+        const la = boyaIplikLotAnahtar(r.lot_no), id = Number(r.id) || 0, o = yazim.get(la);
+        if (!o || id >= o.id) yazim.set(la, { id, lot: String(r.lot_no == null ? '' : r.lot_no).trim() });
+    });
+    return Object.keys(e.lots).map((la) => ({ anahtar: la, lot: la === 'LOTSUZ' ? '' : ((yazim.get(la) || {}).lot || la), kg: Number(e.lots[la].kg) || 0 }))
+        .filter((x) => x.kg > 0.005).sort((a, b) => String(a.lot).localeCompare(String(b.lot), 'tr'));
+}
+/** Grubun iplik deposundan aldığı lot lot NET teslim: [BOYA_GRUP:<g>] etiketli satırlar (dönüş / tamir [BOYA_IS:] hariç), iade [BOYA_IADE] eksi — kapının erp_boya_iplik_lot_net kuralının GÖSTERİMİ.
+    Döner { liste: [{ anahtar, lot, kg }], son: en son teslimin lot anahtarı | null } */
+function boyaIplikLotNetleri(grupId) {
+    const etiket = '[BOYA_GRUP:' + grupId + ']';
+    const net = new Map();
+    let son = null;
+    boyaIplikSatirlari().forEach((r) => {
+        if (!r || typeof r.notlar !== 'string') return;
+        const n = r.notlar.toUpperCase();
+        if (!n.includes(etiket) || n.includes('[BOYA_IS:')) return;
+        const iade = n.includes('[BOYA_IADE]'), la = boyaIplikLotAnahtar(r.lot_no), kg = Math.abs(Number(r.miktar_kg) || 0), id = Number(r.id) || 0;
+        const e = net.get(la) || { anahtar: la, lot: la === 'LOTSUZ' ? '' : String(r.lot_no || '').trim(), kg: 0, id: 0 };
+        e.kg += iade ? -kg : kg;
+        if (id >= e.id) { e.id = id; if (la !== 'LOTSUZ') e.lot = String(r.lot_no || '').trim(); }
+        net.set(la, e);
+        if (!iade && (!son || id > son.id)) son = { id, anahtar: la };
+    });
+    return { liste: [...net.values()], son: son ? son.anahtar : null };
+}
+/** Açık iplik grupları (D5): hedefin ham ipliğine göre. Boyahane ekranı yüklüyse (60 sn) onun önbelleğinden (0 istek); değilse TEK küçük okuma (v_boya_grup). null = okunamadı */
+async function boyaIplikGruplariAl(kod) {
+    const K = boyaIplikAnahtar(kod), b = _boya;
+    const filtre = (g) => g.durum === 'ACIK' && g.tur === 'IPLIK' && boyaIplikAnahtar(g.malzeme_kod) === K;
+    if (typeof boyaGrupKipi === 'function' && boyaGrupKipi() && b.yuklendi && Date.now() - b.zaman < 60000) return b.gruplar.filter(filtre);
+    const m = _boyaIplik.grupMemo;
+    if (m && Date.now() - m.zaman < 15000) return m.liste.filter(filtre);
+    if (typeof sb === 'undefined' || !sb) return null;
+    const { data, error } = await sb.from('v_boya_grup').select('id,tur,firma_id,firma_ad,malzeme_kod,malzeme_ad,siparis_id,kumas_id,durum,giden_kg,iade_kg,net_giden_kg,gelen_kg,tamir_kg,boyahanede_kg').eq('durum', 'ACIK').eq('tur', 'IPLIK');
+    if (error) return null;
+    const liste = (data || []).map((g) => Object.assign({}, g, { firma_ad: boyaBuyuk(g.firma_ad) }));
+    _boyaIplik.grupMemo = { zaman: Date.now(), liste };
+    return liste.filter(filtre);
+}
+/** K5 soruları (teslimde; engel DEĞİL): grubun bir renginde lab dip onayı yok · toplam teslim renk planlarının toplamını aşıyor. Renkler Boyahane ekranının önbelleğinden; yüklü değilse TEK küçük okuma */
+async function boyaIplikSorular(grup, kg) {
+    const sorular = [];
+    let renkler = null;
+    try { if (_boya.yuklendi) renkler = _boya.isler.filter((i) => String(i.grup_id) === String(grup.id)); } catch (e) { renkler = null; }
+    if ((!renkler || !renkler.length) && typeof sb !== 'undefined' && sb) {
+        const { data, error } = await sb.from('v_boya_is').select('id,grup_id,durum,labdip_onay,plan_kg').eq('grup_id', Number(grup.id));
+        renkler = error ? [] : (data || []);
+    }
+    renkler = renkler || [];
+    if (renkler.some((x) => x.durum === 'ACIK' && !x.labdip_onay)) sorular.push('Grubun bir renginde lab dip onayı yok.');
+    const planTop = renkler.filter((x) => x.durum !== 'IPTAL').reduce((a, x) => a + (Number(x.plan_kg) || 0), 0);
+    const giden = Number(grup.giden_kg) || 0;
+    if (planTop > 0 && giden + kg > planTop + 1e-9) sorular.push(`Toplam teslim (${boyaFmt(giden + kg)} kg) grubun renk planlarının toplamını (${boyaFmt(planTop)} kg) aşıyor.`);
+    return sorular;
+}
+
+/* ── Pencere yardımcıları ──────────────────────────────────────────────── */
+function boyaIplikGir(id) { const e = document.getElementById(id); return e ? String(e.value == null ? '' : e.value) : ''; }
+function boyaIplikGrupAd(g) { return `${g.firma_ad} · ${g.malzeme_ad || g.malzeme_kod}${g.siparis_id != null ? ' · ' + ((boyaSiparisIdBul(g.siparis_id) || {}).sno || '#' + g.siparis_id) : ''}`; }
+function boyaIplikOzetHtml(g) {
+    const bag = (ad, kg, renk) => `<span style="margin-right:12px"><span style="color:var(--text3)">${ad}</span> <b${renk ? ` style="color:${renk}"` : ''}>${boyaFmt(kg)} kg</b></span>`;
+    return `<div style="font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:rgba(99,102,241,.05)">${bag('Giden', g.net_giden_kg)}${bag('İade', g.iade_kg)}${bag('Gelen', g.gelen_kg)}${bag('Tamir', g.tamir_kg)}${bag('Boyahanede', g.boyahanede_kg, Number(g.boyahanede_kg) < -1e-9 ? 'var(--amber-c)' : '')}</div>`;
+}
+function boyaIplikBoyahaneyeGit() { boyaPencereKapat(); if (typeof setAppMode === 'function') setAppMode('BOYA_TAKIP'); }
+const BOYA_IPLIK_TH = 'padding:3px 6px;font-size:9px;color:var(--text3);text-align:left;text-transform:uppercase';
+
+/* ═══ TESLİM (iplik deposu → boyahane) ══════════════════════════════════════════════════════════════════════════════════════════════════════════════
+   hedef = { grupId } (Boyahane ekranı) ya da { stokKodu, lotNo? } (iplik depo formu — P5; grup adayları D5). Lot lot kg + çuval; lot bakiyesini aşan kutu kırmızı, kayıt yok (asıl sınır kapıda). */
+async function boyaIplikTeslimAc(hedef) {
+    hedef = hedef || {};
+    const hata = (m) => { if (typeof erpToast === 'function') erpToast(m, 'error', 7000); return false; };
+    if (!(hedef.grupId != null ? boyaIplikKipiAcik() : boyaIplikDepoKipiAcik())) return hata('İplik teslimi için veritabanı kurulumu (SQL 32) henüz yapılmamış — yöneticiye bildirin.');   // iplik depo formundan (grup yok) Boyahane ekranı yüklü olmayabilir
+    if (!boyaIplikDepoYetkiliMi()) return hata('Boyahaneye iplik teslimi için İplik deposu (ya da Boyahane) yetkisi gerekir.');
+    if (_boya.form || _boya.mesgul) return hata('Önceki pencere açık — önce onu kapatın.');
+    let adaylar = [], kod = hedef.stokKodu || '';
+    if (hedef.grupId != null) {
+        const g = boyaGrupBul(hedef.grupId);
+        if (!g || g.durum !== 'ACIK' || g.tur !== 'IPLIK') return hata('Yalnız açık iplik grubuna teslim girilir.');
+        adaylar = [g]; kod = g.malzeme_kod;
+    } else {
+        if (!kod) return hata('İplik kodu yok.');
+        const al = await boyaIplikGruplariAl(kod);
+        if (al == null) return hata('Boya grupları okunamadı — bağlantıyı kontrol edip yeniden deneyin.');
+        adaylar = al;
+    }
+    if (!(await boyaIplikVeriHazir())) return hata('İplik hareketleri yüklenemedi — birkaç saniye sonra yeniden deneyin.');
+    const lotlar = boyaIplikLotlari(kod).map((l) => Object.assign(l, { yaz: '', cuval: '' }));
+    const on = hedef.lotNo != null && hedef.lotNo !== '' ? boyaIplikLotAnahtar(hedef.lotNo) : null;
+    if (on) { const l = lotlar.find((x) => x.anahtar === on); if (l) l.on = true; }
+    _boya.form = { tur: 'IPLIK', alt: 'TESLIM', hedef, kod, adaylar, grupId: adaylar.length ? String(adaylar[0].id) : '', lotlar, v: { tarih: boyaBugun(), aciklama: '' } };
+    boyaIplikTeslimCiz();
+    return true;
+}
+function boyaIplikTeslimOku() {
+    const f = _boya.form;
+    if (!f || f.tur !== 'IPLIK' || f.alt !== 'TESLIM') return;
+    const al = (id) => { const e = document.getElementById(id); return e ? String(e.value == null ? '' : e.value) : null; };
+    const t = al('bit-tarih'), a = al('bit-aciklama'), g = al('bit-grup');
+    if (t != null) f.v.tarih = t;
+    if (a != null) f.v.aciklama = a;
+    if (g != null) f.grupId = g;
+    f.lotlar.forEach((l, n) => { const k = al('bit-kg-' + n), c = al('bit-cu-' + n); if (k != null) l.yaz = k; if (c != null) l.cuval = c; });
+}
+function boyaIplikTeslimGrupDegisti() { boyaIplikTeslimOku(); boyaIplikTeslimCiz(); }
+function boyaIplikTeslimCiz() {
+    const f = _boya.form;
+    if (!f || f.tur !== 'IPLIK' || f.alt !== 'TESLIM') return;
+    const g = f.adaylar.find((x) => String(x.id) === String(f.grupId)) || null;
+    const v = f.v;
+    const grupAlan = !f.adaylar.length
+        ? `<div style="grid-column:1/-1;font-size:11px;padding:7px 10px;border-radius:8px;background:rgba(244,63,94,.12);color:var(--rose-c)">⚠ ${pdfEsc(f.kod || 'Bu iplik')} için açık boya işi yok — önce Boyahane ekranında ham ipliği seçip iş açın. ${boyaYetkiliMi() ? '<button type="button" class="btn-pro btn-ghost-pro" style="padding:2px 8px;font-size:10px" onclick="boyaIplikBoyahaneyeGit()">Boyahane ekranında aç →</button>' : ''}</div>`
+        : (f.adaylar.length === 1 ? `<div style="grid-column:1/-1;font-size:11px;color:var(--text2)">Boya grubu: <b>${pdfEsc(boyaIplikGrupAd(f.adaylar[0]))}</b></div>`
+            : boyaAlan('bit-grup', 'Boya grubu (boyahane)', f.grupId, { tip: 'sec', genis: true, zorunlu: true, on: 'boyaIplikTeslimGrupDegisti()', secenek: f.adaylar.map((x) => [String(x.id), boyaIplikGrupAd(x)]) }));
+    const labdipYok = g ? boyaGrupRenkleri(g.id).some((x) => x.durum === 'ACIK' && !x.labdip_onay) : false;
+    const uyari = labdipYok ? `<div style="font-size:11px;padding:6px 10px;border-radius:8px;background:rgba(245,158,11,.14);color:var(--amber-c)">⚠ Lab dip onayı yok (grubun bir renginde) — teslim yine de kaydedilebilir.</div>` : '';
+    const td = 'padding:3px 6px;font-size:11px';
+    const satir = f.lotlar.map((l, n) => `<tr><td style="${td}">${l.lot ? pdfEsc(l.lot) : '<span style="color:var(--text3)">(lotsuz)</span>'}</td>
+        <td style="${td};text-align:right;font-family:'DM Mono',monospace">${boyaFmt(l.kg)} kg</td>
+        <td style="padding:2px 4px"><input id="bit-kg-${n}" type="text" inputmode="decimal" class="pro-input" style="padding:5px 8px" value="${pdfEsc(l.yaz)}" oninput="boyaIplikTeslimToplam()" autocomplete="off"></td>
+        <td style="padding:2px 4px"><input id="bit-cu-${n}" type="text" inputmode="numeric" class="pro-input" style="padding:5px 8px" value="${pdfEsc(l.cuval)}" oninput="boyaIplikTeslimToplam()" autocomplete="off"></td></tr>`).join('');
+    const lotBolum = f.lotlar.length
+        ? `<div style="overflow-x:auto;border:1px solid var(--border);border-radius:8px"><table style="width:100%;border-collapse:collapse"><thead><tr><th style="${BOYA_IPLIK_TH}">Lot</th><th style="${BOYA_IPLIK_TH};text-align:right">Bakiye</th><th style="${BOYA_IPLIK_TH}">Gönderilecek kg</th><th style="${BOYA_IPLIK_TH}">Çuval / bobin</th></tr></thead><tbody>${satir}</tbody></table></div>
+           <div id="bit-toplam" style="font-size:11px;font-family:'DM Mono',monospace;color:var(--text2)"></div>`
+        : `<div style="font-size:11px;padding:7px 10px;border-radius:8px;background:rgba(245,158,11,.14);color:var(--amber-c)">⚠ ${pdfEsc(f.kod)} için iplik deposunda bakiyesi olan lot yok — teslim edilemez.</div>`;
+    const html = boyaPencereBaslik('📤', `İplik teslimi — ${f.kod}${g ? ' · ' + g.firma_ad : ''}`, g ? pdfEsc(`${g.malzeme_ad || g.malzeme_kod} — iplik deposundan boyahaneye; lot lot gönderilir`) : '')
+        + `<div style="display:flex;flex-direction:column;gap:12px">${g ? boyaIplikOzetHtml(g) : ''}${uyari}
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">
+            ${grupAlan}
+            ${g ? `<div style="grid-column:1/-1;font-size:11px;color:var(--text2)">Boyahane (firma): <b>${pdfEsc(g.firma_ad)}</b> <span style="color:var(--text3)">— grubun boyahanesi</span></div>` : ''}
+            ${boyaAlan('bit-tarih', 'Tarih', v.tarih, { tip: 'date', zorunlu: true, max: boyaBugun() })}
+            ${boyaAlan('bit-aciklama', 'Açıklama', v.aciklama, { iki: true })}
+        </div>${lotBolum}
+        <div id="boya-form-hata" style="display:none;font-size:12px;color:var(--rose-c)"></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+            <button type="button" class="btn-pro btn-ghost-pro" style="padding:8px 14px" onclick="boyaPencereKapat()">Vazgeç</button>
+            <button type="button" id="bit-kaydet" class="btn-pro btn-primary-pro" style="padding:8px 20px"${g && f.lotlar.length ? '' : ' disabled'} onclick="boyaIplikTeslimKaydet()">Teslim et</button>
+        </div></div>`;
+    boyaPencereAc(html, 760);
+    const on = f.lotlar.findIndex((l) => l.on);
+    if (on >= 0) { const e = document.getElementById('bit-kg-' + on); if (e) e.focus(); }
+    boyaIplikTeslimToplam();
+}
+/** Lot kutularından toplam + bakiye aşımı (kırmızı) — anlık */
+function boyaIplikTeslimToplam() {
+    const f = _boya.form;
+    if (!f || f.tur !== 'IPLIK' || f.alt !== 'TESLIM') return { kg: 0, cuval: 0, asan: 0 };
+    let kg = 0, cuval = 0, asan = 0;
+    f.lotlar.forEach((l, n) => {
+        const k = boyaSayi(boyaIplikGir('bit-kg-' + n)), c = boyaSayi(boyaIplikGir('bit-cu-' + n)), e = document.getElementById('bit-kg-' + n);
+        const ust = k != null && !Number.isNaN(k) && k > l.kg + 0.0005;
+        if (e) { e.style.borderColor = ust ? 'var(--rose-c)' : ''; e.style.color = ust ? 'var(--rose-c)' : ''; e.title = ust ? `Lot bakiyesi ${boyaFmt(l.kg)} kg — bu kadar gönderilemez` : ''; }
+        if (ust) asan++;
+        if (k != null && !Number.isNaN(k) && k > 0) kg += k;
+        if (c != null && !Number.isNaN(c) && c > 0) cuval += c;
+    });
+    const o = document.getElementById('bit-toplam');
+    if (o) o.textContent = `Toplam ${boyaFmt(kg)} kg${cuval > 0 ? ' · ' + boyaFmt(cuval, 0) + ' çuval / bobin' : ''}${asan ? ` · ⚠ ${asan} lotta bakiye aşılıyor` : ''}`;
+    return { kg, cuval, asan };
+}
+async function boyaIplikTeslimKaydet() {
+    const f = _boya.form;
+    if (!f || f.tur !== 'IPLIK' || f.alt !== 'TESLIM' || _boya.mesgul) return;
+    boyaIplikTeslimOku();
+    boyaFormHata('');
+    const g = f.adaylar.find((x) => String(x.id) === String(f.grupId));
+    if (!g) return boyaFormHata('Boya grubunu seçin.');
+    if (!f.v.tarih) return boyaFormHata('Tarihi seçin.');
+    const satirlar = [], ozet = [];
+    for (let n = 0; n < f.lotlar.length; n++) {
+        const l = f.lotlar[n], k = boyaSayi(l.yaz), c = boyaSayi(l.cuval);
+        if (l.yaz === '' && l.cuval === '') continue;
+        if (Number.isNaN(k) || k == null || !(k > 0)) return boyaFormHata(`Lot ${l.lot || '(lotsuz)'}: kg zorunlu (sıfırdan büyük).`);
+        if (k > l.kg + 0.0005) return boyaFormHata(`Lot ${l.lot || '(lotsuz)'}: bakiye ${boyaFmt(l.kg)} kg — bu kadar gönderilemez.`);
+        if (Number.isNaN(c) || (c != null && c < 0)) return boyaFormHata(`Lot ${l.lot || '(lotsuz)'}: çuval / bobin adedi geçerli bir sayı olmalı.`);
+        const s = { lot_no: l.lot, kg: Math.round(k * 1000) / 1000 };
+        if (c != null && c > 0) s.cuval = Math.round(c);
+        satirlar.push(s);
+        ozet.push(`• lot ${l.lot || '(lotsuz)'}: ${boyaFmt(k)} kg${s.cuval ? ' (' + s.cuval + ' çuval / bobin)' : ''}`);
+    }
+    if (!satirlar.length) return boyaFormHata('En az bir lot için kg girin.');
+    const toplam = Math.round(satirlar.reduce((a, s) => a + s.kg, 0) * 1000) / 1000;
+    if (!(await boyaDepoSorulariSor(await boyaIplikSorular(g, toplam)))) return;
+    if (typeof erpAskConfirm === 'function' && !(await erpAskConfirm(`${f.kod} · ${g.firma_ad} boyahanesine teslim:\n${ozet.join('\n')}\nToplam ${boyaFmt(toplam)} kg iplik deposundan çıkar. Onaylıyor musunuz?`))) return;
+    const govde = { grup_id: Number(g.id), tur: 'TESLIM', tarih: f.v.tarih, kg: toplam, depo: { kaynak: 'IPLIK_DEPO', satirlar } };
+    const aciklama = String(f.v.aciklama || '').trim();
+    if (aciklama) govde.aciklama = aciklama;
+    boyaDugme('bit-kaydet', true);
+    const r = await boyaIplikYaz('HAREKET_EKLE', govde);
+    boyaDugme('bit-kaydet', false);
+    if (!r || !r.ok) return boyaFormHata(boyaHataMetni(r));
+    boyaIplikYazdiktanSonra();
+    const fis = Array.isArray(r.fisler) && r.fisler.length ? ` · ${r.fisler.join(', ')}` : '';
+    const mesaj = `✓ ${f.kod} · ${boyaFmt(toplam)} kg boyahaneye teslim edildi${fis}`;
+    if (appMode === 'BOYA_TAKIP') await boyaYazdiktanSonra(null, mesaj, g.id);
+    else { boyaPencereKapat(); if (typeof erpToast === 'function') erpToast(mesaj, 'success', 3200); }   // iplik depo formundan açıldı: Boyahane ekranı yüklenmez (ek istek yok) — bir sonraki açılışta taze okunur (_boya.zaman = 0)
+}
+
+/* ═══ İADE (boyahane → iplik deposu | dışarıdan teslime karşı) ══════════════════════════════════════════════════════════════════════════════════
+   Kaynak: IPLIK_DEPO (lot lot net teslim > 0) ya da DIS (dışarıdan teslimin neti). Lot netleri kayıttan ÖNCE görünür (14/11). DIS neti = grubun net giden − iplik deposu neti (ek istek yok); sınır kapıda. */
+async function boyaIplikIadeAc(hedef) {
+    hedef = hedef || {};
+    const hata = (m) => { if (typeof erpToast === 'function') erpToast(m, 'error', 7000); return false; };
+    if (!boyaIplikKipiAcik()) return hata('İplik iadesi için veritabanı kurulumu (SQL 32) henüz yapılmamış — yöneticiye bildirin.');
+    if (!boyaYetkiliMi()) return hata('İade için Boyahane yetkisi gerekir.');
+    if (_boya.form || _boya.mesgul) return hata('Önceki pencere açık — önce onu kapatın.');
+    const g = boyaGrupBul(hedef.grupId);
+    if (!g || g.durum !== 'ACIK' || g.tur !== 'IPLIK') return hata('Yalnız açık iplik grubuna iade girilir.');
+    if (!(await boyaIplikVeriHazir())) return hata('İplik hareketleri yüklenemedi — birkaç saniye sonra yeniden deneyin.');
+    const n = boyaIplikLotNetleri(g.id);
+    const lotlar = n.liste.filter((x) => x.kg > 0.005);
+    const depoNet = n.liste.reduce((a, x) => a + x.kg, 0);
+    const disNet = Math.round(((Number(g.net_giden_kg) || 0) - depoNet) * 1000) / 1000;
+    if (!lotlar.length && !(disNet > 0.005)) return hata('Bu gruba iade edilebilecek net teslim yok.');
+    const varsayilan = lotlar.find((x) => x.anahtar === n.son) || lotlar[0] || null;
+    _boya.form = { tur: 'IPLIK', alt: 'IADE', grupId: g.id, lotlar, disNet, kaynak: lotlar.length ? 'IPLIK_DEPO' : 'DIS', v: { tarih: boyaBugun(), lot: varsayilan ? varsayilan.anahtar : '', kg: '', top: '', aciklama: '' } };
+    boyaIplikIadeCiz();
+    return true;
+}
+function boyaIplikIadeOku() {
+    const f = _boya.form;
+    if (!f || f.tur !== 'IPLIK' || f.alt !== 'IADE') return;
+    const al = (id) => { const e = document.getElementById(id); return e ? String(e.value == null ? '' : e.value) : null; };
+    [['bia-tarih', 'tarih'], ['bia-lot', 'lot'], ['bia-kg', 'kg'], ['bia-top', 'top'], ['bia-aciklama', 'aciklama']].forEach(([id, k]) => { const x = al(id); if (x != null) f.v[k] = x; });
+    const k = al('bia-kaynak'); if (k != null) f.kaynak = k;
+}
+function boyaIplikIadeDegisti() { boyaIplikIadeOku(); boyaIplikIadeCiz(); }
+function boyaIplikIadeCiz() {
+    const f = _boya.form;
+    if (!f || f.tur !== 'IPLIK' || f.alt !== 'IADE') return;
+    const g = boyaGrupBul(f.grupId);
+    if (!g) { boyaPencereKapat(); return; }
+    const v = f.v, depo = f.kaynak === 'IPLIK_DEPO';
+    const kaynakSecenek = [['IPLIK_DEPO', 'İplik deposuna (teslim edilen lotlara)', f.lotlar.length > 0], ['DIS', `Dışarıdan teslime karşı (depoya dokunmaz) — net ${boyaFmt(Math.max(f.disNet, 0))} kg`, f.disNet > 0.005]]
+        .map(([k, l, uygun]) => `<option value="${k}"${f.kaynak === k ? ' selected' : ''}${uygun ? '' : ' disabled'}>${pdfEsc(l)}</option>`).join('');
+    const sec = f.lotlar.find((x) => x.anahtar === v.lot) || null;
+    const lotAlan = depo
+        ? `<div style="grid-column:1/-1"><label class="pro-label" for="bia-lot">Lot (grubun bu lota net teslimi)</label><select id="bia-lot" class="pro-input" style="padding:6px 9px" onchange="boyaIplikIadeDegisti()">${f.lotlar.map((x) => `<option value="${pdfEsc(x.anahtar)}"${x.anahtar === v.lot ? ' selected' : ''}>${pdfEsc((x.lot || '(lotsuz)') + ' — net ' + boyaFmt(x.kg) + ' kg')}</option>`).join('')}</select>
+           <div style="font-size:10px;color:var(--text3);margin-top:3px">İade, grubun o lota teslim aldığı net miktarı aşamaz${sec ? ` (şu an ${boyaFmt(sec.kg)} kg)` : ''}; kapı da denetler.</div></div>`
+        : `<div style="grid-column:1/-1;font-size:10px;color:var(--text3)">Dışarıdan gelen iplik iade edilir; iplik deposuna yazılmaz. Net dışarıdan teslim: <b>${boyaFmt(Math.max(f.disNet, 0))} kg</b>.</div>`;
+    const html = boyaPencereBaslik('↩', `İplik iadesi — ${g.malzeme_kod} · ${g.firma_ad}`, pdfEsc(`${g.malzeme_ad || g.malzeme_kod} — grubun hareketi, renk sorulmaz`))
+        + `<div style="display:flex;flex-direction:column;gap:12px">${boyaIplikOzetHtml(g)}
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">
+            <div style="grid-column:1/-1"><label class="pro-label" for="bia-kaynak">Hangi kaynağa iade</label><select id="bia-kaynak" class="pro-input" style="padding:6px 9px" onchange="boyaIplikIadeDegisti()">${kaynakSecenek}</select></div>
+            ${lotAlan}
+            ${boyaAlan('bia-tarih', 'Tarih', v.tarih, { tip: 'date', zorunlu: true, max: boyaBugun() })}
+            ${boyaAlan('bia-kg', 'Kg', v.kg, { sayi: true, zorunlu: true })}
+            ${boyaAlan('bia-top', 'Çuval / bobin', v.top, { sayi: true })}
+            ${boyaAlan('bia-aciklama', 'Açıklama', v.aciklama, { iki: true })}
+        </div>
+        <div id="boya-form-hata" style="display:none;font-size:12px;color:var(--rose-c)"></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+            <button type="button" class="btn-pro btn-ghost-pro" style="padding:8px 14px" onclick="boyaPencereKapat()">Vazgeç</button>
+            <button type="button" id="bia-kaydet" class="btn-pro btn-primary-pro" style="padding:8px 20px" onclick="boyaIplikIadeKaydet()">İade et</button>
+        </div></div>`;
+    boyaPencereAc(html, 740);
+}
+async function boyaIplikIadeKaydet() {
+    const f = _boya.form;
+    if (!f || f.tur !== 'IPLIK' || f.alt !== 'IADE' || _boya.mesgul) return;
+    boyaIplikIadeOku();
+    boyaFormHata('');
+    const g = boyaGrupBul(f.grupId), v = f.v;
+    if (!g) return boyaFormHata('Grup bulunamadı — pencereyi kapatıp listeyi yenileyin.');
+    if (!v.tarih) return boyaFormHata('Tarihi seçin.');
+    const kg = boyaSayi(v.kg), top = boyaSayi(v.top);
+    if (kg == null || Number.isNaN(kg) || !(kg > 0)) return boyaFormHata('Kg zorunlu (sıfırdan büyük).');
+    if (Number.isNaN(top)) return boyaFormHata('Çuval / bobin adedi: geçerli bir sayı yazın.');
+    const govde = { grup_id: Number(g.id), tur: 'IADE', tarih: v.tarih, kg };
+    if (top != null) govde.top_adet = Math.round(top);
+    const aciklama = String(v.aciklama || '').trim();
+    if (aciklama) govde.aciklama = aciklama;
+    let mesaj;
+    if (f.kaynak === 'IPLIK_DEPO') {
+        const l = f.lotlar.find((x) => x.anahtar === v.lot);
+        if (!l) return boyaFormHata('İade edilecek lotu seçin.');
+        if (kg > l.kg + 0.0005) return boyaFormHata(`İade, lot ${l.lot || '(lotsuz)'} için bu gruba teslim edilen net miktarı aşıyor (net ${boyaFmt(l.kg)} kg). Miktarı azaltın.`);
+        govde.depo = { kaynak: 'IPLIK_DEPO', lot_no: l.lot };
+        mesaj = `${g.malzeme_kod} · lot ${l.lot || '(lotsuz)'}: ${boyaFmt(kg)} kg iplik deposuna geri girer (grubun bu lota net teslimi ${boyaFmt(l.kg)} kg). Onaylıyor musunuz?`;
+    } else {
+        if (kg > f.disNet + 0.0005) return boyaFormHata(`İade, dışarıdan teslim edilen net miktarı aşıyor (net ${boyaFmt(Math.max(f.disNet, 0))} kg). Miktarı azaltın.`);
+        govde.depo = { kaynak: 'DIS' };
+        mesaj = `${g.malzeme_kod}: ${boyaFmt(kg)} kg dışarıdan teslime karşı iade edilir (iplik deposuna yazılmaz). Onaylıyor musunuz?`;
+    }
+    if (typeof erpAskConfirm === 'function' && !(await erpAskConfirm(mesaj))) return;
+    boyaDugme('bia-kaydet', true);
+    const r = await boyaIplikYaz('HAREKET_EKLE', govde);
+    boyaDugme('bia-kaydet', false);
+    if (!r || !r.ok) return boyaFormHata(boyaHataMetni(r));
+    boyaIplikYazdiktanSonra();
+    await boyaYazdiktanSonra(null, `✓ İade kaydedildi (${f.kaynak === 'DIS' ? 'dışarıdan' : 'iplik deposu'}) · ${boyaFmt(kg)} kg`, g.id);
+}
+
+/* ═══ RENKLİ İPLİK KARTI (D12): iş başına bağlanır; aynı ham + aynı renk kodu için kart varsa YENİSİ AÇILMAZ, o bağlanır ═══════════════════════════════════════════ */
+/** İş satırında kart rozeti (v_boya_is.renk_kart) */
+function boyaIplikRenkKartHtml(i) {
+    if (!i || i.tur !== 'IPLIK' || !i.renk_kart || !boyaIplikKipiAcik()) return '';
+    return `<span title="Renkli iplik kartı (dönüşler bu karta girer)" style="font-size:10px;padding:1px 7px;border-radius:99px;background:rgba(16,185,129,.14);color:var(--emerald-c);font-family:'DM Mono',monospace">🧵 ${pdfEsc(i.renk_kart)}</span>`;
+}
+/** İş satırında "Renk kartı aç" düğmesi: iplik + açık + kart bağı yok + BOYA_TAKIP (renk değişince bağ düşer — düğme yeniden görünür) */
+function boyaIplikRenkDugmeHtml(i) {
+    if (!i || i.tur !== 'IPLIK' || i.durum !== 'ACIK' || i.renk_kart || !boyaYetkiliMi() || !boyaIplikKipiAcik()) return '';
+    return boyaDugmeKucuk('🧵 Renk kartı aç', `boyaIplikRenkKartiAc(${Number(i.id)})`, ';color:var(--cyan-c)');
+}
+async function boyaIplikRenkKartiAc(isId) {
+    const hata = (m) => { if (typeof erpToast === 'function') erpToast(m, 'error', 7000); return false; };
+    const i = boyaIsBul(isId), g = i ? boyaGrupBul(i.grup_id) : null;
+    if (!boyaIplikKipiAcik()) return hata('Renkli iplik kartı için veritabanı kurulumu (SQL 32) henüz yapılmamış — yöneticiye bildirin.');
+    if (!i || !g || i.tur !== 'IPLIK' || i.durum !== 'ACIK') return hata('Renk kartı yalnız açık iplik işine açılır.');
+    if (i.renk_kart) return hata(`Bu işe zaten renk kartı bağlı (${i.renk_kart}).`);
+    if (!boyaYetkiliMi()) return hata('Renk kartı için Boyahane yetkisi gerekir.');
+    if (_boya.form || _boya.mesgul) return hata('Önceki pencere açık — önce onu kapatın.');
+    if (typeof erpAskConfirm === 'function' && !(await erpAskConfirm(`${g.malzeme_kod} · ${i.renk_ad}${i.renk_kod ? ' · ' + i.renk_kod : ''} için renkli iplik kartı açılacak (aynı ham iplik + aynı renk kodu için kart varsa o karta bağlanır). Onaylıyor musunuz?`))) return false;
+    const r = await boyaIplikYaz('RENK_KARTI_AC', { is_id: Number(i.id), surum: Number(i.surum) });
+    if (!r || !r.ok) return hata(boyaHataMetni(r));
+    boyaIplikYazdiktanSonra();
+    await boyaYazdiktanSonra(i.id, `✓ ${r.renk_kart} ${r.yeni ? 'renkli iplik kartı açıldı' : 'kartına bağlandı'} — ${i.no}`, i.grup_id);
+    return true;
+}
+/** Dönüş / tamir için renk kartı şart: yoksa form yerine "Önce renk kartı açın" + düğme */
+function boyaIplikRenkKartiGerekli(i) { return !!i && i.tur === 'IPLIK' && !i.renk_kart && boyaIplikKipiAcik(); }
+function boyaIplikRenkKartiGerekPencere(i) {
+    const ad = `${i.no} · ${i.renk_ad}${i.renk_kod ? ' · ' + i.renk_kod : ''}`;
+    _boya.form = { tur: 'IPLIK', alt: 'KART_GEREK', isId: i.id };
+    boyaPencereAc(boyaPencereBaslik('🧵', 'Önce renk kartı açın', pdfEsc(ad))
+        + `<div style="display:flex;flex-direction:column;gap:12px"><div style="font-size:12px;color:var(--text2);line-height:1.5">Dönüş / tamir, işin <b>renkli iplik kartına</b> yazılır. Bu işe henüz renk kartı bağlı değil${i.renk_kod ? '' : ' (renk kodu girilmemiş — kart renk adına göre açılır)'}.</div>
+        <div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn-pro btn-ghost-pro" style="padding:8px 14px" onclick="boyaPencereKapat()">Vazgeç</button>
+        ${boyaYetkiliMi() ? `<button type="button" class="btn-pro btn-primary-pro" style="padding:8px 20px" onclick="boyaPencereKapat();boyaIplikRenkKartiAc(${Number(i.id)})">🧵 Renk kartı aç</button>` : ''}</div></div>`, 520);
+}
+
+/* ═══ DÖNÜŞ (50'nin dönüş formu iplik grubunda): kaydetmeden önce onay metni ═══════════════════════════════════════════════════════════════════════════════ */
+/** toplar = [{ kg, k2 }]; iş = renk işi. Döner Promise<boolean> */
+async function boyaIplikDonusOnay(i, toplar) {
+    let k1 = 0, k2 = 0;
+    (toplar || []).forEach((t) => { if (t.k2) k2 += Number(t.kg) || 0; else k1 += Number(t.kg) || 0; });
+    const kart = i.renk_kart || '(kart)';
+    const parcalar = [];
+    if (k1 > 0) parcalar.push(`${kart} · lot ${i.no}: ${boyaFmt(k1)} kg${k2 > 0 ? ` (2. kalite ${boyaFmt(k2)} kg → ${i.no}-2K)` : ''}`);
+    else if (k2 > 0) parcalar.push(`${kart} · lot ${i.no}-2K: ${boyaFmt(k2)} kg (2. kalite)`);
+    if (typeof erpAskConfirm !== 'function') return true;
+    return erpAskConfirm(`${parcalar.join('')} iplik deposuna girer. Onaylıyor musunuz?`);
+}
+
+/* ═══ TAMİR (renkli karttan, iş lotundan çıkış) ════════════════════════════════════════════════════════════════════════════════════════════════════════ */
+async function boyaIplikTamirAc(isId) {
+    const hata = (m) => { if (typeof erpToast === 'function') erpToast(m, 'error', 7000); return false; };
+    const i = boyaIsBul(isId);
+    if (!boyaIplikKipiAcik()) return hata('İplik tamiri için veritabanı kurulumu (SQL 32) henüz yapılmamış — yöneticiye bildirin.');
+    if (!boyaYetkiliMi()) return hata('Tamir için Boyahane yetkisi gerekir.');
+    if (!i || i.tur !== 'IPLIK' || i.durum !== 'ACIK') return hata('Yalnız açık iplik işine tamir girilir.');
+    if (_boya.form || _boya.mesgul) return hata('Önceki pencere açık — önce onu kapatın.');
+    if (!i.renk_kart) { boyaIplikRenkKartiGerekPencere(i); return false; }
+    if (!(await boyaIplikVeriHazir())) return hata('İplik hareketleri yüklenemedi — birkaç saniye sonra yeniden deneyin.');
+    const lotAnahtarlar = [boyaIplikLotAnahtar(i.no), boyaIplikLotAnahtar(i.no + '-2K')];
+    const lotlar = boyaIplikLotlari(i.renk_kart).filter((x) => lotAnahtarlar.includes(x.anahtar));
+    _boya.form = { tur: 'IPLIK', alt: 'TAMIR', isId: i.id, lotlar, v: { tarih: boyaBugun(), lot: lotlar.length ? lotlar[0].anahtar : '', kg: '', top: '', aciklama: '' } };
+    boyaIplikTamirCiz();
+    return true;
+}
+function boyaIplikTamirOku() {
+    const f = _boya.form;
+    if (!f || f.tur !== 'IPLIK' || f.alt !== 'TAMIR') return;
+    [['bit2-tarih', 'tarih'], ['bit2-lot', 'lot'], ['bit2-kg', 'kg'], ['bit2-top', 'top'], ['bit2-aciklama', 'aciklama']].forEach(([id, k]) => { const e = document.getElementById(id); if (e) f.v[k] = String(e.value == null ? '' : e.value); });
+}
+function boyaIplikTamirDegisti() { boyaIplikTamirOku(); boyaIplikTamirCiz(); }
+function boyaIplikTamirCiz() {
+    const f = _boya.form;
+    if (!f || f.tur !== 'IPLIK' || f.alt !== 'TAMIR') return;
+    const i = boyaIsBul(f.isId), g = i ? boyaGrupBul(i.grup_id) : null;
+    if (!i || !g) { boyaPencereKapat(); return; }
+    const v = f.v, sec = f.lotlar.find((x) => x.anahtar === v.lot) || null;
+    const lotAlan = f.lotlar.length
+        ? `<div style="grid-column:1/-1"><label class="pro-label" for="bit2-lot">Lot (renkli kartta ${pdfEsc(i.renk_kart)})</label><select id="bit2-lot" class="pro-input" style="padding:6px 9px" onchange="boyaIplikTamirDegisti()">${f.lotlar.map((x) => `<option value="${pdfEsc(x.anahtar)}"${x.anahtar === v.lot ? ' selected' : ''}>${pdfEsc(x.lot + ' — mevcut ' + boyaFmt(x.kg) + ' kg' + (/-2K$/i.test(x.lot) ? ' (2. kalite)' : ''))}</option>`).join('')}</select>
+           <div style="font-size:10px;color:var(--text3);margin-top:3px">Tamir, seçilen lottaki mevcut miktarı aşamaz${sec ? ` (şu an ${boyaFmt(sec.kg)} kg)` : ''}; kapı da denetler.</div></div>`
+        : `<div style="grid-column:1/-1;font-size:11px;padding:7px 10px;border-radius:8px;background:rgba(245,158,11,.14);color:var(--amber-c)">⚠ ${pdfEsc(i.renk_kart)} kartında bu işin lotunda (${pdfEsc(i.no)}) iplik yok — önce dönüş girilmeli.</div>`;
+    const html = boyaPencereBaslik('🔧', `İplik tamiri — ${i.no}`, pdfEsc(`${i.firma_ad} · ${g.malzeme_ad || g.malzeme_kod} · ${i.renk_ad} — renkli karttan boyahaneye geri gider`))
+        + `<div style="display:flex;flex-direction:column;gap:12px">${boyaIplikOzetHtml(g)}
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">
+            ${lotAlan}
+            ${boyaAlan('bit2-tarih', 'Tarih', v.tarih, { tip: 'date', zorunlu: true, max: boyaBugun() })}
+            ${boyaAlan('bit2-kg', 'Kg', v.kg, { sayi: true, zorunlu: true })}
+            ${boyaAlan('bit2-top', 'Çuval / bobin', v.top, { sayi: true })}
+            ${boyaAlan('bit2-aciklama', 'Açıklama', v.aciklama, { iki: true })}
+        </div>
+        <div id="boya-form-hata" style="display:none;font-size:12px;color:var(--rose-c)"></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+            <button type="button" class="btn-pro btn-ghost-pro" style="padding:8px 14px" onclick="boyaPencereKapat()">Vazgeç</button>
+            <button type="button" id="bit2-kaydet" class="btn-pro btn-primary-pro" style="padding:8px 20px"${f.lotlar.length ? '' : ' disabled'} onclick="boyaIplikTamirKaydet()">Tamire gönder</button>
+        </div></div>`;
+    boyaPencereAc(html, 740);
+}
+async function boyaIplikTamirKaydet() {
+    const f = _boya.form;
+    if (!f || f.tur !== 'IPLIK' || f.alt !== 'TAMIR' || _boya.mesgul) return;
+    boyaIplikTamirOku();
+    boyaFormHata('');
+    const i = boyaIsBul(f.isId), v = f.v;
+    if (!i) return boyaFormHata('İş bulunamadı — pencereyi kapatıp listeyi yenileyin.');
+    if (!v.tarih) return boyaFormHata('Tarihi seçin.');
+    const l = f.lotlar.find((x) => x.anahtar === v.lot);
+    if (!l) return boyaFormHata('Tamir edilecek lotu seçin.');
+    const kg = boyaSayi(v.kg), top = boyaSayi(v.top);
+    if (kg == null || Number.isNaN(kg) || !(kg > 0)) return boyaFormHata('Kg zorunlu (sıfırdan büyük).');
+    if (kg > l.kg + 0.0005) return boyaFormHata(`Renkli kartta lot ${l.lot} için mevcut ${boyaFmt(l.kg)} kg — bu kadar tamire gönderilemez.`);
+    if (Number.isNaN(top)) return boyaFormHata('Çuval / bobin adedi: geçerli bir sayı yazın.');
+    const govde = { is_id: Number(i.id), tur: 'TAMIR', tarih: v.tarih, kg, lot_no: l.lot };
+    if (top != null) govde.top_adet = Math.round(top);
+    const aciklama = String(v.aciklama || '').trim();
+    if (aciklama) govde.aciklama = aciklama;
+    if (typeof erpAskConfirm === 'function' && !(await erpAskConfirm(`${i.renk_kart} · lot ${l.lot}: ${boyaFmt(kg)} kg iplik deposundan çıkar (tamire). Onaylıyor musunuz?`))) return;
+    boyaDugme('bit2-kaydet', true);
+    const r = await boyaIplikYaz('HAREKET_EKLE', govde);
+    boyaDugme('bit2-kaydet', false);
+    if (!r || !r.ok) return boyaFormHata(boyaHataMetni(r));
+    boyaIplikYazdiktanSonra();
+    await boyaYazdiktanSonra(i.id, `✓ Tamir kaydedildi · ${i.renk_kart} · ${boyaFmt(kg)} kg`, i.grup_id);
+}
+
+/* ═══ Defter "Depo" sütunu · düzelt / sil (O3 + onay metni) ════════════════════════════════════════════════════════════════════════════════════════════════ */
+/** Bağ boya_hareket'in kolonlarından (etiketten DEĞİL): teslim / iade "İplik deposu · lot C826"; dönüş / tamir "IP-0013-R01 · BI-…" (kart kodu · iş lotu) */
+function boyaIplikBagMetni(r) {
+    if (!r || r.depo_kaynak !== 'IPLIK_DEPO') return '';
+    if (r.tur === 'DONUS' || r.tur === 'TAMIR') return [r.stok_kodu, r.lot_no].filter(Boolean).join(' · ') || 'İplik deposu';
+    return ['İplik deposu', r.lot_no ? 'lot ' + r.lot_no : (Array.isArray(r.depo_ids) && r.depo_ids.length > 1 ? 'birden çok lot' : '')].filter(Boolean).join(' · ');
+}
+/** İplik depo bağlı hareketi düzeltme / silme yetkisi (52 boyaDepoDuzeltYetkiliMi devreder; giren kişi ya da yönetici kuralı orada): teslimde iplik deposu yetkisi hâlâ olmalı, öbürlerinde BOYA_TAKIP */
+function boyaIplikDuzeltYetkiliMi(r) {
+    if (r && r.tur === 'TESLIM') return boyaYetkiliMi() || (typeof erpUserCan === 'function' && erpUserCan('DEPO_HAREKET') === true);
+    return boyaYetkiliMi();
+}
+/** Onay penceresine eklenecek cümle: eşi iplik deposu satırları da değişir */
+function boyaIplikDuzeltOnayMesaji(r, islem) {
+    const sil = islem === 'sil';
+    switch (r && r.tur) {
+        case 'TESLIM': return sil ? 'İplik deposundaki çıkış satırları da silinecek (iplik lot lot geri döner).' : 'İplik deposundaki çıkış satırları da düzelecek (lot bakiyeleri buna göre değişir; çok lotlu teslimde miktar yalnız azaltılabilir).';
+        case 'IADE': return sil ? 'İplik deposuna geri giren iade satırı da silinecek (lot bakiyesi düşer).' : 'İplik deposuna geri giren iade satırı da düzelecek (lot bakiyesi buna göre değişir).';
+        case 'DONUS': return sil ? 'Renkli kartın iplik deposundaki giriş satırları da silinecek (kartta o lotun bakiyesi düşer; tamir yapılmışsa reddedilir).' : 'Renkli kartın iplik deposundaki giriş satırları da düzelecek (bakiye buna göre değişir; tamir yapılmışsa reddedilir).';
+        case 'TAMIR': return sil ? 'Renkli karttan çıkan tamir satırı da silinecek (iplik karta geri döner).' : 'Renkli karttan çıkan tamir satırı da düzelecek (bakiye buna göre değişir).';
+        default: return '';
+    }
+}
+/* ═══ BOYAHANE — E3a: boyalı kumaş dönüşü → fason konfeksiyon (harita docs/BOYAHANE-ENT-3A-KOD-HARITASI.md; SQL 31) ═══
+ * Burada YAZMA YOK: istek 50 boyaIslemYap → boyaYaz → tek yapiRpc; fason olayını KAPI kurar (program olay kurmaz).
+ * Dosyada: kip (TEK yoklama yeri) · hedef kuralı (O3 / O4) · formun "Mal nereye gitti" / "Mal nereden gidiyor" bölümü ·
+ * defter "Hedef / kaynak" sütunu · "→ Fasona gönder" · kalem kontrolü (O12, yalnız okur).
+ * Kurulu değilse (SQL 31 yok) hiçbir ek çizilmez — Boyahane ekranı bugünkü gibi. */
+
+const _boyaFason = { kurulu: null, zaman: 0, sorgu: null, istek: 0, kontrolMesgul: false, kontrolHata: '' };
+
+/* ── Kurulu mu (TEK yer, O14) ─────────────────────────────────────────────
+   SQL 31 kuruluysa boya_hareket'te fason_fgid kolonu vardır (boya_hareket?select=fason_fgid&limit=1; 42703 = kurulu DEĞİL, 10 dk önbellek).
+   Bilinmezken / hata → kurulu DEĞİL sayılır. Mobilde hiç sorulmaz. */
+function boyaFasonMobilMi() { return typeof window !== 'undefined' && window.ERP_MOBIL_LITE === true; }
+function boyaFasonKurulu() {
+    const d = _boyaFason;
+    if (boyaFasonMobilMi()) return false;
+    const yas = Date.now() - d.zaman;
+    if (!d.sorgu && (d.kurulu === null ? (d.zaman === 0 || yas > 30000) : yas > 600000)) boyaFasonKuruluYokla();   // arka planda; cevabı beklenmez
+    return d.kurulu === true;
+}
+function boyaFasonKuruluYokla() {
+    const d = _boyaFason;
+    if (d.sorgu) return d.sorgu;
+    if (boyaFasonMobilMi() || typeof sb === 'undefined' || !sb || typeof erpCurrentUser === 'undefined' || !erpCurrentUser) return Promise.resolve(d.kurulu === true);
+    d.sorgu = (async () => {
+        let yeni = null;
+        d.istek++;
+        try {
+            const { error } = await sb.from('boya_hareket').select('fason_fgid').limit(1);
+            if (!error) yeni = true;
+            else if (boyaTabloYokMu(error) || /fason_fgid|42703/i.test(String(error.code || '') + ' ' + String(error.message || ''))) yeni = false;
+        } catch (e) { /* ağ hatası: bilinmiyor */ }
+        const eski = d.kurulu;
+        d.zaman = Date.now();
+        if (yeni !== null) d.kurulu = yeni;
+        if (d.kurulu === true && eski !== true) boyaFasonEkranTazele();
+        return d.kurulu === true;
+    })().finally(() => { d.sorgu = null; });
+    return d.sorgu;
+}
+/** Boyahane hareketleri okununca (select('*') kolonu getiriyorsa kurulu) — ek istek açmadan doldurur; 50'nin hareket okumasından çağrılır */
+function boyaFasonKuruluBildir(satirlar) {
+    if (Array.isArray(satirlar) && satirlar.length && satirlar[0] && Object.prototype.hasOwnProperty.call(satirlar[0], 'fason_fgid')) {
+        const eski = _boyaFason.kurulu;
+        _boyaFason.kurulu = true; _boyaFason.zaman = Date.now();
+        if (eski !== true) boyaFasonEkranTazele();
+    }
+}
+function boyaFasonEkranTazele() {
+    try { if (typeof appMode !== 'undefined' && appMode === 'BOYA_TAKIP' && !boyaFormAcikMi()) boyaListeCiz(); } catch (e) { /* ekran yoksa sorun değil */ }
+}
+/* boyaFasonKipiAcik() (depo kipi + boyaFasonKurulu) ve "→ Fasona gönder" yazması (boyaHareketHedefYaz) 50'de */
+
+/* ── Hedef kuralı (O3 / O4) — TEK yer ─────────────────────────────────── */
+/** Sipariş fason hedefi olabilir mi: STOK bağlı iş (siparişi yok) fasona gidemez */
+function boyaFasonIsUygunMu(i) { return !!i && i.tur === 'KUMAS' && i.siparis_id != null && i.bag_tur !== 'STOK'; }
+function boyaFasonUaKabi(sid) { return typeof _kdCache !== 'undefined' ? (_kdCache['KD_URUN_AGACI_' + sid] || {}) : {}; }
+/** O3: kalemin fason firması — fason ekranının okuyucusu (12 fasonTakipFasonFirmaAl; '—' = boş) */
+function boyaFasonFirmaVarsayilan(sid, ki) {
+    if (ki == null) return '';
+    const f = fasonTakipFasonFirmaAl(boyaSiparisIdBul(sid), boyaFasonUaKabi(sid), ki);
+    return f && f !== '—' ? f : '';
+}
+/** PLAN bağlı işin plan kumaşı (30 ortakKumasPlani → 29 kumasPlaniHesapla; kopya hesap yok): { kalemler: [ki], oncuKi } ya da null */
+function boyaFasonPlanKumasi(i) {
+    const sip = boyaSiparisIdBul(i.siparis_id);
+    if (!sip || typeof kumasPlaniHesapla !== 'function') return null;
+    let h; try { h = kumasPlaniHesapla(sip); } catch (e) { return null; }
+    const km = h && h.var ? (h.kumaslar || []).find(k => String(k.id) === String(i.kumas_id)) : null;
+    if (!km) return null;
+    const kalemler = (km.kalemler || []).map(x => Number(x.ki));
+    return { kalemler, oncuKi: km.oncuKi != null ? Number(km.oncuKi) : (kalemler.length ? kalemler[0] : null) };
+}
+function boyaFasonKalemEtiketi(sid, ki) {
+    const sip = boyaSiparisIdBul(sid);
+    const o = sip ? boyaKalemSecenekleri(sip).find(x => x.ki === Number(ki)) : null;
+    return o ? o.etiket : `${Number(ki) + 1}. kalem`;
+}
+/** Fason anahtarı + ağaç malzemesi + kalem + firma — TEK kural (O4). `secim`: { ki?, anahtar? } (PLAN ağaçsız işte formdan seçilen kalem; düzeltmede satırın anahtarı korunur).
+    Dönen: { anahtar, malzeme, malzemeSecenekleri: [[id, etiket]], malzemeSabit, kalemSecenekleri: [[ki, etiket]], kalemIdx, kalemGonder, firma, engel } */
+function boyaFasonHedefCoz(is, secim) {
+    const s = secim || {};
+    const bos = { anahtar: '', malzeme: '', malzemeSecenekleri: [], malzemeSabit: false, kalemSecenekleri: [], kalemIdx: null, kalemGonder: false, firma: '', engel: '' };
+    if (!boyaFasonIsUygunMu(is)) return Object.assign(bos, { engel: 'Stok için boyanan mal fasona gönderilemez.' });
+    const sid = is.siparis_id, plan = is.bag_tur === 'PLAN';
+    let pk = null, ki = !plan && is.kalem_idx != null ? Number(is.kalem_idx) : null;
+    if (plan) { pk = boyaFasonPlanKumasi(is); ki = pk ? pk.oncuKi : null; }
+    const ag = fasonAgacOku(sid);
+    /* düzeltmede satırın kendi anahtar biçimi korunur (sonradan ağaç kurulsa da); yeni kayıtta ağaç varsa A| */
+    const agacli = s.anahtar ? String(s.anahtar).startsWith('A|') : ag.var;
+    if (agacli) {
+        const satir = !plan && ki != null ? ag.satirMap.get('K' + ki) : null;
+        const bagli = satir && satir.kumas_id ? ag.kumaslar.find(m => m.id === satir.kumas_id) : null;
+        const secenek = ag.kumaslar.map(m => [m.id, fasonAgacMalzemeEtiket(m)]);
+        return {
+            anahtar: fasonAgacAnahtar(sid),
+            malzeme: bagli ? bagli.id : (ag.kumaslar.length === 1 ? ag.kumaslar[0].id : ''),
+            malzemeSecenekleri: secenek, malzemeSabit: !!bagli,
+            kalemSecenekleri: [], kalemIdx: ki, kalemGonder: false, firma: boyaFasonFirmaVarsayilan(sid, ki),
+            engel: ag.kumaslar.length ? '' : 'Siparişin fason ürün ağacında kumaş malzemesi yok — önce fason ekranında ağaca kumaşı ekleyin.'
+        };
+    }
+    /* ağaçsız: K|sid|ki */
+    let kalemSecenekleri = [];
+    if (plan) {
+        if (!pk || !pk.kalemler.length) return Object.assign(bos, { engel: 'Kumaş planında bu kumaşa bağlı kalem bulunamadı — kumaş planını kontrol edin.' });
+        kalemSecenekleri = pk.kalemler.map(x => [String(x), boyaFasonKalemEtiketi(sid, x)]);
+        if (s.ki != null && s.ki !== '' && pk.kalemler.includes(Number(s.ki))) ki = Number(s.ki);
+    }
+    if (ki == null || !Number.isFinite(ki)) return Object.assign(bos, { engel: 'İşin sipariş kalemi bulunamadı.' });
+    return { anahtar: `K|${sid}|${ki}`, malzeme: '', malzemeSecenekleri: [], malzemeSabit: false, kalemSecenekleri, kalemIdx: ki, kalemGonder: plan, firma: boyaFasonFirmaVarsayilan(sid, ki), engel: '' };
+}
+/** Fason akışı (bir kez) + siparişin kalem listesi (hafif eşitleme cins'i atlamışsa — yalnız o zaman tek satır okunur) */
+async function boyaFasonAkisVeKalemler(sid, yenile) {
+    if (!_fasonAkis.yuklendi || yenile) await fasonAkisYukle(!!yenile);
+    if (!_fasonAkis.yuklendi) throw new Error(_fasonAkis.hata || 'fason kayıtları okunamadı');
+    const sip = boyaSiparisIdBul(sid);
+    if (sip && (sip.cins == null || sip.cins === '')) {
+        const tam = await boyaSiparisTam(sip);
+        if (tam && tam.cins != null) { sip.cins = tam.cins; _fasonAgacOnbellek = new Map(); }
+    }
+}
+/** Hedef kuralının okuduğu veriler (form açılınca; ekran açılışında DEĞİL): fason akışı, kalem listesi, siparişin KD kabı (fason firması, kumaş planı) */
+async function boyaFasonVeriYukle(sid) {
+    await boyaFasonAkisVeKalemler(sid, false);
+    await boyaPlanYukle([sid]);
+}
+
+/* ── Form bölümü ──────────────────────────────────────────────────────── */
+/** İşin en son canlı fasona dönüşü (tamirin varsayılan kaynağı) */
+function boyaFasonSonDonus(isId, satirlar) {
+    return (satirlar || []).filter(x => !x.iptal && x.tur === 'DONUS' && x.depo_hedef === 'FASON' && String(x.is_id) === String(isId))
+        .sort((a, b) => a.id - b.id).pop() || null;
+}
+/** Bu işten o firmaya NET giden (fasona dönüş − fasondan tamir; iptal ve `haricId` hariç) — yalnız bilgi, asıl sınır kapıda */
+function boyaFasonNet(isId, firma, satirlar, haricId) {
+    const f = boyaBuyuk(String(firma || '').trim());
+    if (!f) return 0;
+    return (satirlar || []).reduce((a, x) => {
+        if (x.iptal || String(x.is_id) !== String(isId) || String(x.id) === String(haricId || '') || boyaBuyuk(x.hedef_firma || '') !== f) return a;
+        if (x.tur === 'DONUS' && x.depo_hedef === 'FASON') return a + (Number(x.mt) || 0);
+        if (x.tur === 'TAMIR' && x.depo_kaynak === 'FASON') return a - (Number(x.mt) || 0);
+        return a;
+    }, 0);
+}
+function boyaFasonSatirFasonlu(h) { return !!h && !!h.fason_fgid; }
+/** Formun fason bölümü için durum. `h` = düzeltilen / hedef verilecek satır (yoksa yeni). Veri okunamazsa { hata } döner (form yine açılır, hedef verilemez). */
+async function boyaFasonDurumKur(is, tur, h, satirlar) {
+    const mevcut = boyaFasonSatirFasonlu(h);
+    const st = { tur, sid: is.siparis_id, isId: is.id, hid: h ? h.id : null, mevcut, satirAnahtar: mevcut ? h.fason_anahtar : '', secim: mevcut ? 'FASON' : '', firma: '', malzeme: '', ki: null, hata: '',
+        satirlar: satirlar || [], ilk: null, simteksMevcut: typeof boyaSimteksSatiriMi === 'function' && boyaSimteksSatiriMi(h), kovalar: [], kova: '' };   // E3b (55)
+    const simteks = async () => { if (typeof boyaSimteksDurumKur === 'function') await boyaSimteksDurumKur(st, is, tur, h, satirlar); return st; };
+    try { await boyaFasonVeriYukle(is.siparis_id); } catch (e) { st.hata = String((e && e.message) || e).slice(0, 160); return simteks(); }
+    if (mevcut) {
+        st.firma = String(h.hedef_firma || ''); st.malzeme = String(h.fason_malzeme || '');
+        if (String(h.fason_anahtar || '').startsWith('K|')) st.ki = Number(String(h.fason_anahtar).split('|')[2]);
+        st.ilk = { firma: st.firma, anahtar: h.fason_anahtar, malzeme: st.malzeme };
+    } else {
+        const son = tur === 'TAMIR' ? boyaFasonSonDonus(is.id, satirlar) : null;
+        if (son && String(son.fason_anahtar || '').startsWith('K|')) st.ki = Number(String(son.fason_anahtar).split('|')[2]);
+        const coz = boyaFasonHedefCoz(is, { ki: st.ki });
+        st.ki = coz.kalemIdx;
+        st.firma = son ? String(son.hedef_firma || '') : coz.firma;
+        st.malzeme = son && son.fason_malzeme && coz.malzemeSecenekleri.some(([id]) => id === son.fason_malzeme) ? son.fason_malzeme : coz.malzeme;
+        /* O1 varsayılanı (yalnız YENİ kayıt): dönüşte firma çözülüyorsa ya da ağaçta kalemin satırı varsa Fason; tamirde son fasonlu dönüş varsa Fason.
+           Var olan hedefsiz satırın düzeltmesinde "Belirtme" kalır; "→ Fasona gönder" penceresi Fason ile açılır (çağıran). */
+        if (!h) {
+            if (tur === 'TAMIR') st.secim = son ? 'FASON' : '';
+            else if (!coz.engel) st.secim = (coz.firma || (coz.kalemIdx != null && fasonAgacOku(is.siparis_id).satirMap.has('K' + coz.kalemIdx))) ? 'FASON' : '';
+        }
+    }
+    return simteks();   // E3b: var olan Simteks satırı / varsayılan Simteks depo (O1) / tamir kovaları (55)
+}
+/** Bölümün kutularındaki değerleri duruma okur (yeniden çizimden önce) */
+function boyaFasonFormOku(st) {
+    const al = (id) => { const e = document.getElementById(id); return e ? String(e.value == null ? '' : e.value) : null; };
+    const s = al('bhf-fs'), f = al('bhf-ffirma'), k = al('bhf-fki'), m = al('bhf-fmalz');
+    if (s != null) st.secim = s;
+    if (f != null) st.firma = f;
+    if (k != null && k !== '') st.ki = Number(k);
+    if (m != null) st.malzeme = m;
+    if (typeof boyaSimteksFormOku === 'function') boyaSimteksFormOku(st);   // E3b: tamirde boyalı kova
+}
+function boyaFasonAcikSt() { const f = _boya.form; return f && f.fason ? f.fason : null; }
+function boyaFasonBolumCiz() {
+    const kok = document.getElementById('bhf-fason'), st = boyaFasonAcikSt();
+    if (!kok || !st) return;
+    const is = boyaIsBul(st.isId), tamir = st.tur === 'TAMIR';
+    const baslik = `<div style="font-size:10px;font-weight:800;color:var(--text2);text-transform:uppercase;margin-bottom:6px">${tamir ? 'Mal nereden gidiyor' : 'Mal nereye gitti'}</div>`;
+    const kutu = (ic) => `<div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px">${baslik}${ic}</div>`;
+    if (st.hata) {
+        kok.innerHTML = kutu(`<div style="font-size:11px;color:var(--amber-c)">Fason bilgisi okunamadı (${pdfEsc(st.hata)}). ${st.mevcut || st.simteksMevcut ? 'Hedef olduğu gibi kalır.' : 'Hedef vermeden kaydedebilirsiniz.'}</div>`);
+        return;
+    }
+    const coz = boyaFasonHedefCoz(is, { ki: st.ki, anahtar: st.satirAnahtar });
+    const simteks = typeof boyaSimteksSecenekler === 'function' ? boyaSimteksSecenekler(is, st.tur, st) : [];   // E3b (55): Simteks depo / Müşteri
+    if (st.secim === 'MUSTERI' && !simteks.some(([v]) => v === 'MUSTERI')) st.secim = 'SIMTEKS';
+    let ic = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">`
+        + boyaAlan('bhf-fs', tamir ? 'Kaynak' : 'Hedef', st.secim, { tip: 'sec', on: 'boyaFasonFormDegisti()', secenek: [['FASON', tamir ? 'Fason' : 'Fason konfeksiyon']].concat(simteks, [['', tamir ? 'Belirtme' : 'Belirtme (sonra)']]) });
+    let alt = '';
+    if (st.secim === 'SIMTEKS' || st.secim === 'MUSTERI') { const p = boyaSimteksBolumIc(st, is); ic += p.ic; alt = p.alt; }
+    if (st.secim === 'FASON') {
+        if (coz.engel) alt = `<div style="font-size:11px;color:var(--amber-c);margin-top:6px">${pdfEsc(coz.engel)}</div>`;
+        else {
+            ic += boyaAlan('bhf-ffirma', 'Fason firması', st.firma, { zorunlu: true, liste: 'bhf-ffirma-liste', ph: 'firma adı', maxlen: 200, on: 'boyaFasonNetCiz()' });
+            if (coz.kalemSecenekleri.length) ic += boyaAlan('bhf-fki', 'Kalem', String(coz.kalemIdx), { tip: 'sec', on: 'boyaFasonKalemDegisti()', secenek: coz.kalemSecenekleri });
+            if (coz.anahtar.startsWith('A|')) {
+                if (coz.malzemeSabit && st.malzeme === coz.malzeme) {
+                    const m = coz.malzemeSecenekleri.find(([id]) => id === coz.malzeme);
+                    ic += `<div style="grid-column:1/-1;font-size:12px"><span style="color:var(--text3)">Ağaçtaki kumaş:</span> <b>${pdfEsc(m ? m[1] : '?')}</b></div>`;
+                } else {
+                    ic += boyaAlan('bhf-fmalz', 'Ağaçtaki kumaş', st.malzeme, { tip: 'sec', zorunlu: true, iki: true, secenek: [['', '— seçin —']].concat(coz.malzemeSecenekleri) });
+                }
+            }
+            alt = `<datalist id="bhf-ffirma-liste">${fasonFirmaListesi().map(x => `<option value="${pdfEsc(x)}"></option>`).join('')}</datalist>`
+                + (tamir ? `<div id="bhf-fnet" style="font-size:11px;color:var(--text2);margin-top:6px"></div>` : '');
+        }
+    }
+    kok.innerHTML = kutu(ic + '</div>' + alt);
+    boyaFasonNetCiz();
+}
+function boyaFasonFormDegisti() { const st = boyaFasonAcikSt(); if (!st) return; boyaFasonFormOku(st); boyaFasonBolumCiz(); }
+/** PLAN ağaçsız işte kalem değişti → anahtar ve firma varsayılanı kalemden */
+function boyaFasonKalemDegisti() {
+    const st = boyaFasonAcikSt();
+    if (!st) return;
+    const eskiKi = st.ki, eskiVars = boyaFasonFirmaVarsayilan(st.sid, eskiKi);
+    boyaFasonFormOku(st);
+    if (!String(st.firma || '').trim() || st.firma === eskiVars) st.firma = boyaFasonFirmaVarsayilan(st.sid, st.ki);
+    boyaFasonBolumCiz();
+}
+/** Tamirde: bu işten seçili firmaya net giden (bilgi) */
+function boyaFasonNetCiz() {
+    const st = boyaFasonAcikSt(), o = document.getElementById('bhf-fnet');
+    if (!st || !o) return;
+    const e = document.getElementById('bhf-ffirma'), firma = String(e ? e.value : st.firma).trim();
+    o.textContent = firma ? `Bu işten ${boyaBuyuk(firma)} fasonuna net giden: ${boyaFmt(boyaFasonNet(st.isId, firma, st.satirlar, st.hid))} m` : '';
+}
+
+/* ── Kayıt: istek alanı + onay metni ──────────────────────────────────── */
+/** Formdaki seçimden istek alanı. `mt` = hareketin metresi (onay metni). Dönen:
+    { hata } | { ek: {} | { hedef | fason_kaynak: nesne | null }, fasonlu, onay (yeni kayıtta sorulacak), esMetni (düzeltme penceresine), firma } */
+function boyaFasonIstekAlani(st, mt, bilgi) {
+    if (typeof boyaSimteksIstekAlani === 'function') { const r = boyaSimteksIstekAlani(st, mt, bilgi); if (r) return r; }   // E3b: Simteks / Müşteri / Simteks satırının hedefi kaldırılıyor
+    const tamir = st.tur === 'TAMIR', alan = tamir ? 'fason_kaynak' : 'hedef';
+    const eskiAd = tamir ? 'Fason ekranındaki “Boyahaneye tamire gitti” kaydı' : 'Fason ekranındaki kumaş gönderimi';
+    const sonuc = { ek: {}, fasonlu: st.mevcut, onay: '', esMetni: st.mevcut ? `${eskiAd} de düzelir (eski kayıt silinir, yenisi yazılır).` : '', firma: st.mevcut && st.ilk ? st.ilk.firma : '' };
+    if (st.hata) return sonuc;                       // veri okunamadı: hedefe dokunulmaz (mevcut hedefi kapı taşır)
+    boyaFasonFormOku(st);
+    if (st.secim !== 'FASON') {
+        if (st.mevcut) { sonuc.ek[alan] = null; sonuc.esMetni = `${eskiAd} de silinir.`; }
+        return sonuc;
+    }
+    const is = boyaIsBul(st.isId);
+    const coz = boyaFasonHedefCoz(is, { ki: st.ki, anahtar: st.satirAnahtar });
+    if (coz.engel) return { hata: coz.engel };
+    const firma = String(st.firma || '').trim();
+    if (!firma) return { hata: 'Fason firması zorunlu.' };
+    const agacli = coz.anahtar.startsWith('A|');
+    const malzeme = agacli ? (coz.malzemeSabit && !st.malzeme ? coz.malzeme : st.malzeme) : '';
+    if (agacli && !malzeme) return { hata: 'Ağaçtaki kumaşı seçin.' };
+    sonuc.fasonlu = true; sonuc.firma = boyaBuyuk(firma);
+    /* değişmediyse alan yollanmaz — kapı eski hedefi (eski fason işiyle) taşır */
+    if (st.mevcut && st.ilk && boyaBuyuk(firma) === boyaBuyuk(String(st.ilk.firma || '').trim()) && coz.anahtar === st.ilk.anahtar && String(malzeme || '') === String(st.ilk.malzeme || '')) return sonuc;
+    const hedef = { tur: 'FASON', firma, anahtar: coz.anahtar, is_id: fasonAgacIsSec(coz.anahtar, firma, null) };
+    if (agacli) hedef.agac_malzeme = malzeme;
+    else if (coz.kalemGonder) hedef.kalem_idx = coz.kalemIdx;
+    sonuc.ek[alan] = hedef;
+    if (!tamir) sonuc.onay = boyaFasonDonusOnayMetni(mt, firma);
+    if (!st.mevcut) sonuc.esMetni = tamir ? 'Fason ekranına “Boyahaneye tamire gitti” kaydı da yazılır.' : sonuc.onay + '.';
+    if (st.simteksMevcut) { sonuc.simtekli = true; sonuc.esMetni = [sonuc.esMetni, boyaSimteksCikisMetni(st)].filter(Boolean).join(' '); }   // E3b: Simteks → Fason
+    return sonuc;
+}
+function boyaFasonDonusOnayMetni(mt, firma) {
+    return `Dönüş ${boyaFmt(mt)} m · ${boyaBuyuk(String(firma || '').trim())} fasonuna kumaş gönderimi olarak da yazılır (Simteks deposuna girmez)`;
+}
+/** 50 formunda bölüm var mı: kip açık, kumaş renk işinin dönüş / tamiri, işin siparişi var */
+function boyaFasonFormGerekli(is, tur) { return (tur === 'DONUS' || tur === 'TAMIR') && boyaFasonIsUygunMu(is) && boyaFasonKipiAcik(); }
+/** 50 `boyaHareketFormAc` çağırır (form kurulmadan önce): bölüm durumu ya da null (bölüm yok) */
+async function boyaFasonFormHazirla(is, tur, h, satirlar) {
+    if (tur !== 'DONUS' && tur !== 'TAMIR') return null;
+    if (!boyaFasonIsUygunMu(is)) return null;
+    if (_boyaFason.kurulu === null) await boyaFasonKuruluYokla();   // henüz hiç hareket okunmadıysa tek küçük istek
+    if (!boyaFasonFormGerekli(is, tur)) return null;
+    return boyaFasonDurumKur(is, tur, h, satirlar);
+}
+
+/* ── Yazma sonrası / haber ────────────────────────────────────────────── */
+/** Fasonlu istekte "değişti" haberine fason defteri de girer (O15) */
+function boyaFasonOpt(neden) { return { neden, tablolar: ['siparis_akis'] }; }
+/** Fasonlu yazma başarılı: bu cihazda fason akışı yüklüyse tazelenir (kendi haberi kendine gelmez) */
+function boyaFasonYazdiktanSonra() {
+    if (!_fasonAkis.yuklendi) return;
+    fasonAkisYukle(true).then(() => boyaFasonEkranTazele(), () => {});
+}
+
+/** Silme penceresine eklenecek cümle (fason eşi olan satır) */
+function boyaFasonSilMetni(h) {
+    if (!boyaFasonSatirFasonlu(h)) return '';
+    return h.tur === 'TAMIR' ? `Fason ekranındaki “Boyahaneye tamire gitti” kaydı da silinecek (${h.hedef_firma || ''}).`
+        : `Fason ekranındaki kumaş gönderimi de silinecek (${h.hedef_firma || ''}).`;
+}
+
+/* ── Hata metinleri (50 boyaHataMetni çağırır; null = bu hata fasonun değil) ── */
+const BOYA_FASON_ALAN_AD = { tur: 'hedef türü', firma: 'fason firması', anahtar: 'fason kaydı (sipariş / kalem)', agac_malzeme: 'ağaçtaki kumaş', is_id: 'fason işi', kalem_idx: 'kalem' };
+function boyaFasonHataMetni(r) {
+    if (!r) return null;
+    if (r.err === 'limit' && r.alan === 'fason_tamir') {
+        /* kapı değişiklik SONRASI toplamları döndürür (giden = bu işten o fasona dönüş, tamir = oradan tamire): tamir ekleme / büyütme ve dönüş düzeltme / silme için aynı cümle doğru */
+        return `Bu işten ${boyaBuyuk(r.firma || '')} fasonuna giden ${boyaFmt(r.giden_mt)} m, oradan tamire giden ${boyaFmt(r.tamir_mt)} m olurdu; tamire giden, fasona gidenden fazla olamaz.`;
+    }
+    if (r.err === 'fason') {
+        const ic = r.ic || {};
+        return `Fason kaydı reddedildi (${ic.err || 'hata'}${ic.mesaj ? ': ' + String(ic.mesaj).slice(0, 120) : ''}). Kayıt yapılmadı.`;
+    }
+    const m = /^(hedef|fason_kaynak)(?:\.(\w+))?$/.exec(String(r.alan || ''));
+    if (!m || (r.err !== 'bag' && r.err !== 'eksik' && r.err !== 'bicim')) return null;
+    const ad = BOYA_FASON_ALAN_AD[m[2]] || (m[1] === 'hedef' ? 'mal nereye gitti' : 'mal nereden gidiyor');
+    const ek = r.mesaj ? ` (${r.mesaj})` : '';
+    if (r.err === 'eksik') return `Fason için eksik bilgi: ${ad}${ek}. Doldurup yeniden deneyin.`;
+    if (r.err === 'bag') return `Fason bağı geçersiz: ${ad}${ek}. Seçimi kontrol edip yeniden deneyin.`;
+    return `Fason için geçersiz değer: ${ad}${ek}.`;
+}
+
+/* ── Defter "Hedef / kaynak" sütunu ───────────────────────────────────── */
+function boyaFasonDefterKolonu(grup) { return !!grup && grup.tur === 'KUMAS' && boyaFasonKipiAcik(); }
+/** Fason kaydının kısa adı: firma · ağaç malzemesinin kodu (fason akışı yüklüyse — ek istek YOK) ya da kalem */
+function boyaFasonKisaAd(r) {
+    const p = String(r.fason_anahtar || '').split('|');
+    let ek = '';
+    if (p[0] === 'A' && r.fason_malzeme && _fasonAkis.yuklendi) {
+        const m = fasonAgacOku(p[1]).malzemeMap.get(r.fason_malzeme);
+        ek = m ? String(m.kod || '') : '';
+    } else if (p[0] === 'K' && p[2] !== undefined) ek = `${Number(p[2]) + 1}. kalem`;
+    return ['Fason', r.hedef_firma, ek].filter(Boolean).join(' · ');
+}
+/** `acik` = satırın işi ve grubu açık */
+function boyaFasonDefterHucre(r, acik) {
+    if (typeof boyaSimteksDefterHucre === 'function') { const s = boyaSimteksDefterHucre(r); if (s != null) return s; }   // E3b (55)
+    if (r.tur === 'DONUS') {
+        if (r.depo_hedef === 'FASON') return pdfEsc('→ ' + boyaFasonKisaAd(r));
+        const is = boyaIsBul(r.is_id);
+        if (!boyaFasonIsUygunMu(is) || r.iptal) return '—';
+        const dugme = acik && boyaYetkiliMi() && boyaSahipMi(r)
+            ? ` <button type="button" class="btn-pro btn-ghost-pro" style="padding:2px 7px;font-size:10px;white-space:nowrap" onclick="boyaFasonGonderAc(${Number(r.grup_id)}, ${Number(r.id)})">→ Fasona gönder</button>` + (typeof boyaSimteksDefterDugme === 'function' ? boyaSimteksDefterDugme(r) : '') : '';
+        return `<span style="color:var(--text3)">— (belirtilmedi)</span>${dugme}`;
+    }
+    if (r.tur === 'TAMIR') return r.depo_kaynak === 'FASON' ? pdfEsc('← ' + boyaFasonKisaAd(r)) : '—';
+    return '';
+}
+
+/* ── "→ Fasona gönder" (hedefsiz kumaş dönüşü; HAREKET_DUZELT {id, hedef}) ── */
+async function boyaFasonGonderAc(grupId, hid) {
+    if (!boyaYetkiliMi() || !boyaFasonKipiAcik()) return;
+    const satirlar = await boyaGrupHareketleriOku(grupId, false);
+    const h = satirlar.find(x => String(x.id) === String(hid));
+    if (!h || h.iptal || h.tur !== 'DONUS' || h.depo_hedef) { erpToast('Dönüş bulunamadı ya da hedefi verilmiş — liste yenileniyor.', 'error'); boyaYenile(); return; }
+    if (!boyaSahipMi(h)) { erpToast('Bu dönüşe hedefi giren kişi ya da yönetici verebilir.', 'error', 6000); return; }
+    const is = boyaIsBul(h.is_id), g = boyaGrupBul(grupId);
+    if (!is || is.durum !== 'ACIK' || !g || g.durum !== 'ACIK') { erpToast('Yalnız açık renk işinin dönüşü fasona gönderilir.', 'error'); return; }
+    if (!boyaFasonIsUygunMu(is)) { erpToast('Stok için boyanan mal fasona gönderilemez.', 'error'); return; }
+    const st = await boyaFasonDurumKur(is, 'DONUS', h, satirlar);
+    if (st.hata) { erpToast('Fason bilgisi okunamadı: ' + st.hata, 'error', 6000); return; }
+    st.secim = 'FASON';
+    _boya.form = { tur: 'FASONA', hid: h.id, isId: is.id, grupId: g.id, mt: Number(h.mt) || 0, fason: st };
+    const ozet = `${boyaTarihYaz(h.tarih)} · ${boyaFmt(h.mt)} m · ${boyaFmt(h.kg)} kg · ${boyaFmt(h.top_adet, 0)} top${h.parti_no ? ' · parti ' + h.parti_no : ''}`;
+    boyaPencereAc(boyaPencereBaslik('→', pdfEsc(`Fasona gönder — ${is.no}`), pdfEsc(`${is.renk_ad} · ${ozet}`))
+        + `<div style="display:flex;flex-direction:column;gap:12px"><div id="bhf-fason"></div>
+        <div id="boya-form-hata" style="display:none;font-size:12px;color:var(--rose-c)"></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+            <button type="button" class="btn-pro btn-ghost-pro" style="padding:8px 14px" onclick="boyaPencereKapat()">Vazgeç</button>
+            <button type="button" id="bhf-kaydet" class="btn-pro btn-primary-pro" style="padding:8px 20px" onclick="boyaFasonGonderKaydet()">Fasona gönder</button>
+        </div></div>`, 700);
+    boyaFasonBolumCiz();
+}
+async function boyaFasonGonderKaydet() {
+    const f = _boya.form;
+    if (!f || f.tur !== 'FASONA' || _boya.mesgul) return;
+    boyaFormHata('');
+    const a = boyaFasonIstekAlani(f.fason, f.mt);
+    if (a.hata) return boyaFormHata(a.hata);
+    if (!a.ek.hedef) return boyaFormHata('Hedef olarak Fason konfeksiyon seçin.');
+    if (!(await erpAskConfirm(a.onay + '. Kaydedilsin mi?'))) return;
+    boyaDugme('bhf-kaydet', true);
+    const r = await boyaHareketHedefYaz(f.hid, a.ek, boyaFasonOpt(''));
+    boyaDugme('bhf-kaydet', false);
+    if (!r || !r.ok) return boyaFormHata(boyaHataMetni(r));
+    boyaFasonYazdiktanSonra();
+    await boyaYazdiktanSonra(f.isId, `✓ Dönüş ${a.firma} fasonuna gönderildi`, f.grupId);
+}
+
+/* ── Kalem kontrolü (O12) — yalnız okur ───────────────────────────────── */
+function boyaFasonKontrolGruplari(sid) { return _boya.gruplar.filter(g => String(g.siparis_id) === String(sid) && g.tur === 'KUMAS' && g.durum !== 'IPTAL'); }
+/** Modelin veri kaynağı: { gruplar: [grup no], isBul(is no), satirlar(grup no) → hareketler | undefined (okunmadı) }.
+    Boyahane ekranında ekranın yüklü verisi (aşağıdaki); fason ağaç panelinde panelin kendi okuduğu (boyaFasonAgacKaynak) — hesap TEK. */
+function boyaFasonKontrolKaynagi(sid) {
+    return { gruplar: boyaFasonKontrolGruplari(sid).map(g => g.id), isBul: boyaIsBul,
+        satirlar: (gid) => (_boya.hareketler.has('g' + gid) ? _boya.hareketler.get('g' + gid).satirlar || [] : undefined) };
+}
+function boyaFasonKontrolYuklu(sid, kaynak) {
+    const k = kaynak || boyaFasonKontrolKaynagi(sid);
+    return _fasonAkis.yuklendi && k.gruplar.every(gid => k.satirlar(gid) !== undefined);
+}
+/** { yuklu, var (ağaç var), satirlar: [{ ki, ad, renk, ebat, gereken, boyahaneden, malzemeKod, toplam, fark, durum }] }
+    gereken = ağaç satırının ihtiyacı (20 fasonAgacOzet — kopya hesap yok); boyahaneden = bu siparişin renk işlerinden fasona NET giden;
+    toplam = ağaçtaki o malzemenin net gönderileni; fark = gereken − boyahaneden (±%3 yeşil · eksik turuncu · fazla mavi).
+    Dağıtım: KALEM işi → işin kalemi · PLAN işi K| → anahtarın kalemi · PLAN işi A| → malzeme başına "kalemsiz" satır (gereken boş). */
+function boyaFasonKalemKontrol(sid, kaynak) {
+    const veri = kaynak || boyaFasonKontrolKaynagi(sid);
+    if (!boyaFasonKontrolYuklu(sid, veri)) return { yuklu: false, var: false, satirlar: [] };
+    const ozet = fasonAgacOzet(sid);
+    if (!ozet.var) return { yuklu: true, var: false, satirlar: [] };
+    const kalemde = new Map(), malzemede = new Map();
+    veri.gruplar.forEach((gid) => {
+        (veri.satirlar(gid) || []).forEach((r) => {
+            if (r.iptal) return;
+            const isaret = r.tur === 'DONUS' && r.depo_hedef === 'FASON' ? 1 : (r.tur === 'TAMIR' && r.depo_kaynak === 'FASON' ? -1 : 0);
+            if (!isaret) return;
+            const is = veri.isBul(r.is_id), p = String(r.fason_anahtar || '').split('|');
+            const ki = is && is.bag_tur === 'KALEM' ? Number(is.kalem_idx) : (p[0] === 'K' ? Number(p[2]) : null);
+            const hedef = ki != null ? kalemde : malzemede, k = ki != null ? ki : String(r.fason_malzeme || '');
+            const o = hedef.get(k) || { mt: 0, malzeme: r.fason_malzeme || '' };
+            o.mt += isaret * (Number(r.mt) || 0);
+            hedef.set(k, o);
+        });
+    });
+    const malzemeBul = (id) => ozet.malzeme.find(m => m.id === id) || null;
+    const durumu = (gereken, giden) => {
+        if (!(gereken > 0)) return '';
+        const sapma = (giden - gereken) / gereken;
+        return Math.abs(sapma) <= 0.03 + 1e-9 ? 'tamam' : (sapma < 0 ? 'eksik' : 'fazla');
+    };
+    const satir = (o) => {
+        const m = o.malzemeId ? malzemeBul(o.malzemeId) : null;
+        return Object.assign(o, { malzemeKod: m ? m.kod : '', toplam: m ? m.net : null,
+            fark: o.gereken > 0 ? o.gereken - o.boyahaneden : null, durum: durumu(o.gereken, o.boyahaneden) });
+    };
+    const satirlar = [], gorulen = new Set();
+    ozet.satirlar.filter(s => s.bagli && s.ki != null).sort((a, b) => a.ki - b.ki).forEach((s) => {
+        gorulen.add(s.ki);
+        satirlar.push(satir({ ki: s.ki, ad: s.kalemAd, renk: s.kalemRenk || s.renk, ebat: s.ebatAd || s.kalemEbat, gereken: s.ihtiyac > 0 ? s.ihtiyac : null,
+            boyahaneden: (kalemde.get(s.ki) || { mt: 0 }).mt, malzemeId: s.kumas ? s.kumas.id : '' }));
+    });
+    /* ağaçta satırı olmayan ama boyahaneden mal giden kalemler (gereken boş) */
+    [...kalemde.keys()].filter(ki => !gorulen.has(ki)).sort((a, b) => a - b).forEach((ki) => {
+        const o = kalemde.get(ki);
+        satirlar.push(satir({ ki, ad: boyaFasonKalemEtiketi(sid, ki), renk: '', ebat: '', gereken: null, boyahaneden: o.mt, malzemeId: o.malzeme }));
+    });
+    malzemede.forEach((o, id) => {
+        const m = malzemeBul(id);
+        satirlar.push(satir({ ki: null, ad: 'Kalemsiz (kumaş planı)', renk: m && m.malzeme ? m.malzeme.renk || '' : '', ebat: '', gereken: null, boyahaneden: o.mt, malzemeId: id }));
+    });
+    return { yuklu: true, var: true, satirlar };
+}
+const BOYA_FASON_DURUM = { tamam: ['var(--emerald-c)', '✓'], eksik: ['var(--amber-c)', 'eksik'], fazla: ['var(--cyan-c)', 'fazla'] };
+function boyaFasonKontrolTabloHtml(m) {
+    const td = 'padding:4px 8px;vertical-align:top', sag = `${td};text-align:right;white-space:nowrap;font-family:'DM Mono',monospace`;
+    const satir = (s) => {
+        const d = BOYA_FASON_DURUM[s.durum];
+        const fark = s.fark == null ? '' : `<span style="color:${d[0]};font-weight:700">${boyaFmt(s.fark, 1)} · ${d[1]}</span>`;
+        return `<tr style="border-top:1px solid var(--border)"><td style="${td}">${s.ki != null ? Number(s.ki) + 1 + '. ' : ''}${pdfEsc(s.ad)}</td><td style="${td}">${pdfEsc(s.renk || '')}</td><td style="${td}">${pdfEsc(s.ebat || '')}</td>
+            <td style="${sag}">${s.gereken == null ? '—' : boyaFmt(s.gereken, 1)}</td><td style="${sag}">${boyaFmt(s.boyahaneden, 1)}</td>
+            <td style="${sag}">${s.toplam == null ? '—' : boyaFmt(s.toplam, 1)}${s.malzemeKod ? ` <span style="font-size:9px;color:var(--text3)">${pdfEsc(s.malzemeKod)}</span>` : ''}</td><td style="${sag}">${fark}</td></tr>`;
+    };
+    return `<div style="overflow-x:auto"><table class="dt-table" style="width:100%;font-size:11px;min-width:620px">
+        <thead><tr><th>Kalem</th><th>Renk</th><th>Ebat</th><th style="text-align:right">Gereken m</th><th style="text-align:right">Boyahaneden giden</th><th style="text-align:right">Toplam giden</th><th style="text-align:right">Fark</th></tr></thead>
+        <tbody>${m.satirlar.map(satir).join('')}</tbody></table></div>`;
+}
+/** Boyahane sipariş ayrıntısında (grup listesinin altında). Açılışta istek YOK: veri yüklü değilse tablo yerine düğme. Ağaçsız siparişte hiçbir şey. */
+function boyaFasonKalemKontrolHtml(sid) {
+    if (sid == null || !boyaFasonKipiAcik() || !boyaFasonKontrolGruplari(sid).length) return '';
+    if (_fasonAkis.yuklendi && !fasonAgacOku(sid).var) return '';
+    const kutu = (ic) => `<div class="boya-fason-kontrol" data-sid="${Number(sid)}" onclick="event.stopPropagation()" style="border:1px solid var(--border);border-radius:10px;margin:8px 0;padding:8px 12px;background:var(--surface)">${ic}</div>`;
+    const baslik = '<b style="font-size:11px">Fason kontrolü</b>';
+    if (!boyaFasonKontrolYuklu(sid)) {
+        const mesgul = _boyaFason.kontrolMesgul;
+        return kutu(`<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${baslik}
+            <button type="button" class="btn-pro btn-ghost-pro" style="padding:3px 9px;font-size:10px" onclick="boyaFasonKontrolGoster(${Number(sid)})"${mesgul ? ' disabled' : ''}>${mesgul ? 'Okunuyor…' : 'Fason kontrolünü göster'}</button>
+            ${_boyaFason.kontrolHata ? `<span style="font-size:10px;color:var(--rose-c)">${pdfEsc(_boyaFason.kontrolHata)}</span>` : ''}</div>`);
+    }
+    const m = boyaFasonKalemKontrol(sid);
+    if (!m.var || !m.satirlar.length) return '';
+    return kutu(`<div style="display:flex;gap:10px;align-items:center;justify-content:space-between;margin-bottom:4px">${baslik}
+        <button type="button" class="btn-pro btn-ghost-pro" style="padding:2px 8px;font-size:10px" onclick="boyaFasonKontrolGoster(${Number(sid)}, true)">↻ Yenile</button></div>${boyaFasonKontrolTabloHtml(m)}`);
+}
+/** Düğme: en çok fasonAkisYukle() + TEK boya_hareket isteği (siparişin kumaş gruplarının hareketleri; grup önbelleğine yazılır) */
+async function boyaFasonKontrolGoster(sid, yenile) {
+    if (_boyaFason.kontrolMesgul) return;
+    _boyaFason.kontrolMesgul = true; _boyaFason.kontrolHata = '';
+    boyaListeCiz();
+    try {
+        await boyaFasonAkisVeKalemler(sid, !!yenile);
+        const gruplar = boyaFasonKontrolGruplari(sid);
+        const eksik = yenile ? gruplar : gruplar.filter(g => !_boya.hareketler.has('g' + g.id));
+        if (eksik.length) {
+            const { data, error } = await sb.from('boya_hareket').select('*').in('grup_id', eksik.map(g => Number(g.id))).order('id');
+            if (error) throw new Error(String(error.message || error));
+            eksik.forEach(g => _boya.hareketler.set('g' + g.id, { zaman: Date.now(), satirlar: (data || []).filter(r => String(r.grup_id) === String(g.id)) }));
+            boyaFasonKuruluBildir(data);
+        }
+        const ag = fasonAgacOku(sid);
+        if (!ag.var) erpToast('Bu siparişin fason ürün ağacı yok — kalem kontrolü ağaçlı siparişte.', 'info', 4500);
+    } catch (e) {
+        _boyaFason.kontrolHata = String((e && e.message) || e).slice(0, 160);
+    } finally {
+        _boyaFason.kontrolMesgul = false;
+        if (appMode === 'BOYA_TAKIP') boyaListeCiz();
+    }
+}
+
+/* ── Aynı kontrol fason ağaç panelinde (21, O12): bölüm kapalı gelir, açılmadan istek YOK; açılınca en çok 2 okuma
+   (siparişin boya işleri + o işlerin hareketleri). Boyahane ekranının verisine (_boya) dokunulmaz; yalnız bölüm içeriği çizilir. ── */
+const _boyaFasonAgac = new Map();   /* sipariş no → { zaman, isler, satirlar, hata, mesgul } */
+function boyaFasonAgacKaynak(o) {
+    const isler = new Map(o.isler.map(i => [String(i.id), i]));
+    return { gruplar: [...new Set(o.isler.map(i => i.grup_id))], isBul: (id) => isler.get(String(id)) || null,
+        satirlar: (gid) => o.satirlar.filter(r => String(r.grup_id) === String(gid)) };
+}
+function boyaFasonAgacIcerikHtml(sid) {
+    const o = _boyaFasonAgac.get(String(sid));
+    const bilgi = (metin, renk) => `<div style="font-size:10px;color:${renk || 'var(--text3)'}">${metin}</div>`;
+    if (!o || (o.mesgul && !o.zaman)) return bilgi('Okunuyor…');
+    const yenile = `<div><button type="button" class="btn-pro btn-ghost-pro" style="padding:2px 8px;font-size:10px" onclick="boyaFasonAgacYukle(${Number(sid)}, true)"${o.mesgul ? ' disabled' : ''}>${o.mesgul ? 'Okunuyor…' : '↻ Yenile'}</button></div>`;
+    if (o.hata) return bilgi(pdfEsc(o.hata), 'var(--rose-c)') + yenile;
+    if (!o.isler.length) return bilgi('Bu siparişte boyahane işi yok') + yenile;
+    /* SQL 31 kurulmadan hareketlerde fason alanı yoktur — sıfır göstermek yanıltırdı */
+    if (o.satirlar.length && !('fason_fgid' in o.satirlar[0])) return bilgi('Boyahane → fason bağlantısı henüz kurulu değil.') + yenile;
+    const m = boyaFasonKalemKontrol(sid, boyaFasonAgacKaynak(o));
+    return (m.satirlar.length ? boyaFasonKontrolTabloHtml(m) : bilgi('Ağaçta karşılaştırılacak kalem yok')) + yenile;
+}
+function boyaFasonAgacCiz(sid) {
+    const kok = document.querySelector(`[data-boya-fason-agac="${Number(sid)}"]`);
+    if (kok) kok.innerHTML = boyaFasonAgacIcerikHtml(sid);
+}
+/** Bölüm açılınca (ve açık bölüm yeniden çizilince) çağrılır; 60 sn tazeyken yeniden okumaz */
+async function boyaFasonAgacYukle(sid, yenile) {
+    const k = String(sid), eski = _boyaFasonAgac.get(k);
+    if (eski && eski.mesgul) return;
+    if (eski && !yenile && !eski.hata && Date.now() - eski.zaman < 60000) { boyaFasonAgacCiz(sid); return; }
+    const o = { zaman: eski ? eski.zaman : 0, isler: eski ? eski.isler : [], satirlar: eski ? eski.satirlar : [], hata: '', mesgul: true };
+    _boyaFasonAgac.set(k, o);
+    boyaFasonAgacCiz(sid);
+    try {
+        const a = await sb.from('v_boya_is').select('*').eq('siparis_id', Number(sid)).order('id');
+        if (a.error) throw new Error(String(a.error.message || a.error));
+        const isler = (a.data || []).filter(i => i.tur === 'KUMAS' && i.grup_id != null);
+        let satirlar = [];
+        if (isler.length) {
+            const b = await sb.from('boya_hareket').select('*').in('is_id', isler.map(i => Number(i.id))).order('id');
+            if (b.error) throw new Error(String(b.error.message || b.error));
+            satirlar = b.data || [];
+        }
+        Object.assign(o, { zaman: Date.now(), isler, satirlar });
+    } catch (e) {
+        o.hata = 'Okunamadı: ' + String((e && e.message) || e).slice(0, 160);
+    } finally {
+        o.mesgul = false;
+        boyaFasonAgacCiz(sid);
+    }
+}
+/* ═══ BOYAHANE — E3b: boyalı kumaş ↔ Simteks Dokuma Depo (harita docs/BOYAHANE-ENT-3B-KOD-HARITASI.md; SQL 31/3) ═══
+ * Burada YAZMA YOK: istek 50 boyaIslemYap → boyaYaz → tek yapiRpc; depo satırını KAPI kurar. Müşteri ikinci adımı 02'nin formunu açar, yazan 02'nin sevkidir.
+ * Dosyada: kip (TEK yoklama yeri) · hedef / kaynak seçenekleri ve form bölümü (54'ün bölümüne eklenir) · istek alanı + onay metni · boyalı kovalar ·
+ * "→ Simteks depoya al" · Dokuma Depo'dan tamir · defter "Hedef / kaynak" hücresi · müşteri ikinci adımı (O13).
+ * Kurulu değilse (SQL 31/3 yok) hiçbir ek çizilmez — E3a ekranı bugünkü gibi. */
+
+const _boyaSimteks = { kurulu: null, zaman: 0, sorgu: null, istek: 0, onSecim: null, partiler: new Map(), partiSorulan: new Set(), bekleyen: [] };
+
+/* ── Kurulu mu (TEK yer, O16) ─────────────────────────────────────────────
+   SQL 31/3 kuruluysa v_dokuma_depo_boyali görünümü okunur (404 / PGRST205 = kurulu DEĞİL, 10 dk önbellek). Bilinmezken / hata → kurulu DEĞİL. Mobilde sorulmaz.
+   Dokuma Depo'nun boyalı satır OKUMASI bu kipten bağımsızdır (O8). */
+function boyaSimteksMobilMi() { return typeof window !== 'undefined' && window.ERP_MOBIL_LITE === true; }
+function boyaSimteksKurulu() {
+    const d = _boyaSimteks;
+    if (boyaSimteksMobilMi()) return false;
+    const yas = Date.now() - d.zaman;
+    if (!d.sorgu && (d.kurulu === null ? (d.zaman === 0 || yas > 30000) : yas > 600000)) boyaSimteksKuruluYokla();   // arka planda; cevabı beklenmez
+    return d.kurulu === true;
+}
+function boyaSimteksKuruluYokla() {
+    const d = _boyaSimteks;
+    if (d.sorgu) return d.sorgu;
+    if (boyaSimteksMobilMi() || typeof sb === 'undefined' || !sb || typeof erpCurrentUser === 'undefined' || !erpCurrentUser) return Promise.resolve(d.kurulu === true);
+    d.sorgu = (async () => {
+        let yeni = null;
+        d.istek++;
+        try {
+            const { error, status } = await sb.from('v_dokuma_depo_boyali').select('siparis_id').limit(1);
+            if (!error) yeni = true;
+            else if (status === 404 || /PGRST205|42P01|could not find|does not exist/i.test(String(error.code || '') + ' ' + String(error.message || ''))) yeni = false;
+        } catch (e) { /* ağ hatası: bilinmiyor */ }
+        const eski = d.kurulu;
+        d.zaman = Date.now();
+        if (yeni !== null) d.kurulu = yeni;
+        if (d.kurulu === true && eski !== true) boyaSimteksEkranTazele();
+        return d.kurulu === true;
+    })().finally(() => { d.sorgu = null; });
+    return d.sorgu;
+}
+/** Hedef / kaynak seçeneği, "→ Simteks depoya al" ve defter metni bu kipte: fason kipi (E3a) + SQL 31/3 */
+function boyaSimteksKipiAcik() { return typeof boyaFasonKipiAcik === 'function' && boyaFasonKipiAcik() && boyaSimteksKurulu(); }
+function boyaSimteksEkranTazele() {
+    try {
+        if (typeof appMode === 'undefined') return;
+        if (appMode === 'BOYA_TAKIP') { if (!boyaFormAcikMi()) boyaListeCiz(); }
+        else if (appMode === 'DOKUMA_DEPO' || (appMode === 'SEVKIYAT' && sevkiyatMerkezGrup === 'DOKUMA_DEPO')) dokumaDepoYenileAktifEkran({ filterOnly: true });   // "Tamire" düğmesi
+    } catch (e) { /* ekran yoksa sorun değil */ }
+}
+
+/** Boya satırı Simteks depoya bağlı mı (dönüşte hedef, tamirde kaynak) — kolonlardan */
+function boyaSimteksSatiriMi(r) { return !!r && (r.depo_hedef === 'SIMTEKS_DEPO' || r.depo_kaynak === 'SIMTEKS_DEPO'); }
+function boyaSimteksSecimMi(s) { return s === 'SIMTEKS' || s === 'MUSTERI'; }
+/** Simteks depodan tamiri Boyahane yetkilisi / yönetici ya da Dokuma Depo ekranını kullanan yazar (O6; asıl denetim kapıda) */
+function boyaSimteksTamirYetkiliMi() {
+    if (boyaSimteksMobilMi()) return false;
+    return boyaYetkiliMi() || (typeof boyaDepoDdYetkili === 'function' && boyaDepoDdYetkili());
+}
+/** O13: müşteri hedefi yalnız MT / KG kalemde (kumaş satışı) ve müşteri sevk yetkisi olana (02) */
+function boyaSimteksMusteriOlurMu(sid, ki) {
+    if (typeof dokumaDepoSevkHedefYetkiliMi !== 'function' || !dokumaDepoSevkHedefYetkiliMi('MUSTERI')) return false;
+    const sip = boyaSiparisIdBul(sid);
+    if (!sip || ki == null || typeof siparisListeKalemleriArr !== 'function') return false;
+    const k = siparisListeKalemleriArr(sip)[ki];
+    return !!k && ['MT', 'KG'].includes(siparisKalemBirim(k));
+}
+/** O3: dönüşün kalemi — KALEM işinde işin kalemi; PLAN işinde formdan (yoksa planın o kumaştaki ilk kalemi) */
+function boyaSimteksKalemi(is, st) {
+    if (is.bag_tur !== 'PLAN') return is.kalem_idx != null ? Number(is.kalem_idx) : null;
+    const pk = boyaFasonPlanKumasi(is);
+    if (!pk || !pk.kalemler.length) return null;
+    return st && st.ki != null && pk.kalemler.includes(Number(st.ki)) ? Number(st.ki) : pk.oncuKi;
+}
+
+/** O22: Simteks depo hedefi yalnız metre / kg kalemde ya da kumaş planına bağlı adet kalemde (mal depoya metreyle girer, Kesim önünde kumaş satırında
+    metreyle görünür). Yalnız programda; veritabanı kapısında sorulmaz. */
+function boyaSimteksKalemUygunMu(sid, ki) {
+    const sip = boyaSiparisIdBul(sid);
+    if (!sip || ki == null || typeof siparisListeKalemleriArr !== 'function') return false;
+    const k = siparisListeKalemleriArr(sip)[ki];
+    if (!k) return false;
+    if (['MT', 'KG'].includes(siparisKalemBirim(k))) return true;
+    try { return !!ortakKumasPlaniKalemKumasi(kumasPlaniHesapla(sip), ki); } catch (e) { return false; }
+}
+
+/* ── Boyalı kovalar (yalnız okur) ─────────────────────────────────────── */
+function boyaSimteksKovaAnahtar(ki, k2, parti) { return `${ki}|${k2 ? 1 : 0}|${parti}`; }
+function boyaSimteksKovaCoz(key) {
+    const p = String(key || '').split('|');
+    return { kalem_idx: Number(p[0]), k2: p[1] === '1', parti: p.slice(2).join('|') };
+}
+/** İşin kalanı olan kovaları: yüklü Dokuma Depo boyalı satırlarından; yüklü değilse tek okuma */
+async function boyaSimteksKovalar(isId) {
+    const c = (typeof _dokumaDepoKdSatirlariCache !== 'undefined' && _dokumaDepoKdSatirlariCache) || [];
+    let l;
+    if (c.some(r => r && r._kaynak === 'BOYALI')) {
+        l = c.filter(r => r && r._kaynak === 'BOYALI' && r.boya && String(r.boya.isId) === String(isId)).map(r => {
+            const [anahtar, k] = Object.entries(r.kalem_kalan || {})[0] || [];
+            const [sid, ki] = String(anahtar || '').split('|');
+            return { sid, ki: Number(ki), parti: r.boya.parti, k2: !!r.boya.k2, mt: Number(k && k.mt) || 0, kg: Number(k && k.kg) || 0, top: Number(r.boya.top) || 0 };
+        });
+    } else {
+        const { data, error } = await sb.from('v_dokuma_depo_boyali').select('*').eq('boya_is_id', Number(isId));
+        if (error) throw new Error(error.message || 'boyalı kalan okunamadı');
+        l = (data || []).map(v => ({ sid: String(v.siparis_id), ki: Number(v.sira), parti: v.parti, k2: v.k2 === true, mt: Number(v.kalan_mt) || 0, kg: Number(v.kalan_kg) || 0, top: Number(v.kalan_top) || 0 }));
+    }
+    return l.filter(k => k.mt > 0.0005 || k.kg > 0.0005).map(k => Object.assign(k, { key: boyaSimteksKovaAnahtar(k.ki, k.k2, k.parti) }));
+}
+function boyaSimteksKovaEtiketi(sid, k, cokKalem) {
+    return [k.parti, `${boyaFmt(k.mt)} m`, k.kg > 0 ? `${boyaFmt(k.kg)} kg` : '', k.k2 ? '2. kalite' : '', cokKalem ? boyaFasonKalemEtiketi(sid, k.ki) : ''].filter(Boolean).join(' · ');
+}
+/** Depo satırı notundan parti / kalite (30) */
+function boyaSimteksDokCoz(r) { const b = r ? ortakDepoBoyaliOku(r.notlar) : null; return b ? { parti: b.parti, k2: b.k2 } : null; }
+/** Satırın depo eşinden parti / kalite (tamirde boya_hareket'te parti kolonu yok); okunamazsa null */
+async function boyaSimteksSatirDok(h) {
+    const d0 = _boyaSimteks.partiler.get(String(h.id));
+    if (d0) return d0;
+    const ids = (Array.isArray(h.depo_ids) ? h.depo_ids : []).map(String);
+    if (!ids.length) return null;
+    const { data, error } = await sb.from('kumas_stok').select('id,notlar').in('id', ids);
+    if (error || !data || !data.length) return null;
+    const d = boyaSimteksDokCoz(data[0]);
+    if (d) _boyaSimteks.partiler.set(String(h.id), d);
+    return d;
+}
+
+/* ── Form bölümü (54 boyaFasonBolumCiz'e eklenir) ─────────────────────── */
+/** "Mal nereye gitti / nereden gidiyor" listesine eklenen seçenekler; var olan Simteks satırında Simteks hep listede */
+function boyaSimteksSecenekler(is, tur, st) {
+    const mevcut = !!(st && st.simteksMevcut);
+    if (!mevcut && (!boyaSimteksKipiAcik() || !boyaFasonIsUygunMu(is) || !boyaSimteksKalemUygunMu(is.siparis_id, boyaSimteksKalemi(is, st)))) return [];
+    const l = [['SIMTEKS', 'Simteks depo']];
+    if (tur === 'DONUS' && !mevcut && boyaSimteksMusteriOlurMu(is.siparis_id, boyaSimteksKalemi(is, st))) l.push(['MUSTERI', 'Müşteri']);
+    return l;
+}
+/** Simteks / Müşteri seçiliyken bölümün ek kutuları: { ic: ızgaraya, alt: altına } */
+function boyaSimteksBolumIc(st, is) {
+    const sid = is.siparis_id, not = (m, renk) => `<div style="font-size:11px;color:var(${renk || '--text2'});margin-top:6px">${m}</div>`;
+    if (st.tur === 'TAMIR') {
+        const l = st.kovalar || [];
+        if (!l.length) return { ic: '', alt: not('Bu işin Simteks depoda boyalı kalanı yok.', '--amber-c') };
+        const cokKalem = new Set(l.map(k => k.ki)).size > 1;
+        const ic = boyaAlan('bhf-fkova', 'Boyalı kova (parti)', st.kova || '', { tip: 'sec', zorunlu: true, iki: true, on: 'boyaFasonFormDegisti()', secenek: [['', '— seçin —']].concat(l.map(k => [k.key, boyaSimteksKovaEtiketi(sid, k, cokKalem)])) });
+        const sec = l.find(k => k.key === st.kova);
+        return { ic, alt: sec ? not(`Kovada kalan: ${boyaFmt(sec.mt)} m · ${boyaFmt(sec.kg)} kg · ${boyaFmt(sec.top, 0)} top`) : '' };
+    }
+    let ic = '';
+    if (is.bag_tur === 'PLAN') {
+        const pk = boyaFasonPlanKumasi(is);
+        if (!pk || !pk.kalemler.length) return { ic: '', alt: not('Kumaş planında bu kumaşa bağlı kalem bulunamadı — kumaş planını kontrol edin.', '--amber-c') };
+        if (pk.kalemler.length > 1) ic = boyaAlan('bhf-fki', 'Kalem', String(boyaSimteksKalemi(is, st)), { tip: 'sec', on: 'boyaFasonFormDegisti()', secenek: pk.kalemler.map(x => [String(x), boyaFasonKalemEtiketi(sid, x)]) });
+    }
+    return { ic, alt: not(st.secim === 'MUSTERI' ? 'Mal Dokuma Depo\'ya boyalı girer; kayıttan sonra müşteri sevk formu açılır.' : 'Mal Dokuma Depo\'da boyalı satır olarak görünür.') };
+}
+function boyaSimteksFormOku(st) {
+    const e = document.getElementById('bhf-fkova');
+    if (e) st.kova = String(e.value || '');
+}
+/** 54 boyaFasonDurumKur'un sonunda çağırır: var olan Simteks satırı, yeni kayıtta O1 varsayılanı, tamir kovaları, Dokuma Depo'dan gelen ön seçim */
+async function boyaSimteksDurumKur(st, is, tur, h, satirlar) {
+    const on = _boyaSimteks.onSecim;
+    _boyaSimteks.onSecim = null;
+    if (st.hata || (!st.simteksMevcut && !boyaSimteksKipiAcik())) return st;
+    if (tur === 'TAMIR') {
+        try { st.kovalar = await boyaSimteksKovalar(is.id); } catch (e) { st.kovalar = []; st.hata = String((e && e.message) || e).slice(0, 160); return st; }
+    }
+    if (st.simteksMevcut) {
+        st.secim = 'SIMTEKS';
+        if (h.dd_kalem_idx != null) st.ki = Number(h.dd_kalem_idx);
+        if (tur === 'TAMIR') {
+            const d = await boyaSimteksSatirDok(h);
+            if (d && h.dd_kalem_idx != null) {
+                st.kova = boyaSimteksKovaAnahtar(Number(h.dd_kalem_idx), d.k2, d.parti);
+                let k = st.kovalar.find(x => x.key === st.kova);   // düzeltilen satırın miktarı kovaya geri sayılır (kapı da eskiyi önce siler)
+                if (!k) { k = { sid: String(is.siparis_id), ki: Number(h.dd_kalem_idx), parti: d.parti, k2: d.k2, mt: 0, kg: 0, top: 0, key: st.kova }; st.kovalar.push(k); }
+                k.mt += Number(h.mt) || 0; k.kg += Number(h.kg) || 0; k.top += Number(h.top_adet) || 0;
+            }
+        }
+        st.ilkSimteks = { ki: st.ki, kova: st.kova || '' };
+        return st;
+    }
+    if (!h) {
+        if (tur === 'TAMIR') {
+            const son = (satirlar || []).filter(x => !x.iptal && x.tur === 'DONUS' && String(x.is_id) === String(is.id)).sort((a, b) => a.id - b.id).pop();
+            if (son && son.depo_hedef === 'SIMTEKS_DEPO' && st.kovalar.length) {
+                st.secim = 'SIMTEKS';
+                const p = boyaBuyuk(String(son.parti_no || '').trim());
+                st.kova = (st.kovalar.find(k => k.parti === p) || st.kovalar[0]).key;
+            }
+        } else if (st.secim === '' && boyaSimteksSecenekler(is, tur, st).length) st.secim = 'SIMTEKS';
+    }
+    if (tur === 'TAMIR') {
+        if (on && String(on.isId) === String(is.id)) { st.secim = 'SIMTEKS'; st.kova = on.kova; }
+        if (!st.kova && st.kovalar.length) st.kova = st.kovalar[0].key;
+    }
+    return st;
+}
+
+/* ── Kayıt: istek alanı + onay metni ──────────────────────────────────── */
+/** 54 boyaFasonIstekAlani devreder. null = Simteks'le ilgisiz (fason yolu sürer). bilgi = { parti, toplar } (dönüş onay metni).
+    Dönen: { hata } | { ek, onay, esMetni, simtekli, fasonlu, musteri, st, firma } */
+function boyaSimteksIstekAlani(st, mt, bilgi) {
+    const tamir = st.tur === 'TAMIR', alan = tamir ? 'fason_kaynak' : 'hedef';
+    const bos = { ek: {}, onay: '', esMetni: '', simtekli: !!st.simteksMevcut, fasonlu: !!st.mevcut, musteri: false, st, firma: '' };
+    if (st.hata) return st.simteksMevcut ? bos : null;           // veri okunamadı: hedefe DOKUNULMAZ (kapı eskisini taşır)
+    boyaFasonFormOku(st);
+    boyaSimteksFormOku(st);
+    if (!boyaSimteksSecimMi(st.secim)) {
+        if (st.simteksMevcut && st.secim === '') return Object.assign(bos, { ek: { [alan]: null }, esMetni: tamir ? 'Dokuma Depo\'daki boyalı çıkış satırı da silinir (mal depoya döner).' : 'Dokuma Depo\'daki boyalı giriş satırı da silinir.' });
+        return null;
+    }
+    const is = boyaIsBul(st.isId);
+    const hedef = { tur: 'SIMTEKS_DEPO' };
+    if (tamir) {
+        if (!st.kova) return { hata: 'Boyalı kovayı (parti) seçin.' };
+        const k = boyaSimteksKovaCoz(st.kova);
+        hedef.kova = { parti: k.parti, k2: k.k2, kalem_idx: k.kalem_idx };
+    } else {
+        const ki = boyaSimteksKalemi(is, st);
+        if (is.bag_tur === 'PLAN') { if (ki == null) return { hata: 'İşin sipariş kalemi bulunamadı — kumaş planını kontrol edin.' }; hedef.kalem_idx = ki; }
+        if (st.secim === 'MUSTERI' && !boyaSimteksMusteriOlurMu(is.siparis_id, ki)) return { hata: 'Müşteri sevki yalnız metre / kg kalemde — "Simteks depo" seçin.' };
+        st.ki = ki;
+    }
+    const degismedi = st.simteksMevcut && st.ilkSimteks && (tamir ? st.ilkSimteks.kova === st.kova : st.ilkSimteks.ki === st.ki);
+    const sonuc = Object.assign(bos, { simtekli: true, musteri: st.secim === 'MUSTERI' });
+    if (!degismedi) sonuc.ek[alan] = hedef;
+    if (!tamir) {
+        const b = bilgi || {};
+        const k2 = (b.toplar || []).reduce((a, t) => a + (t.k2 ? Number(t.mt) || 0 : 0), 0);
+        sonuc.onay = `Dönüş ${boyaFmt(mt)} m · Simteks Dokuma Depo'ya boyalı olarak girer (parti ${boyaBuyuk(String(b.parti || '').trim())})`
+            + (k2 > 0 ? ` (${boyaFmt((Number(mt) || 0) - k2)} m 1. kalite + ${boyaFmt(k2)} m 2. kalite, iki satır)` : '')
+            + (sonuc.musteri ? ', ardından müşteri sevk formu açılır' : '');
+    }
+    if (st.mevcut) sonuc.esMetni = tamir ? 'Fason ekranındaki “Boyahaneye tamire gitti” kaydı silinir; Dokuma Depo\'dan boyalı çıkış yazılır.' : 'Fason ekranındaki kumaş gönderimi silinir; Dokuma Depo\'ya boyalı giriş yazılır.';
+    else if (st.simteksMevcut) sonuc.esMetni = 'Dokuma Depo\'daki boyalı satır da düzelir (eski satır silinir, yenisi yazılır).';
+    else sonuc.esMetni = tamir ? 'Dokuma Depo\'dan boyalı çıkış yazılır.' : sonuc.onay + '.';
+    return sonuc;
+}
+/** 54 yolunda (fason seçildi / hedef kaldırıldı) var olan Simteks satırının cümlesi */
+function boyaSimteksCikisMetni(st) { return st && st.simteksMevcut ? 'Dokuma Depo\'daki boyalı satır silinir.' : ''; }
+/** Yazma seçenekleri: "kumaş stoğu değişti" haberi (O18); Simteks'ten tamiri Dokuma Depo ekranı Boyahane yetkisi olmadan yazar (O6) */
+function boyaSimteksOpt(opt, tur) {
+    const t = new Set((opt && opt.tablolar) || []);
+    t.add('kumas_stok');
+    const o = Object.assign({}, opt, { tablolar: [...t] });
+    if (tur === 'TAMIR' && !boyaYetkiliMi()) return boyaDepoYetkiliOpt(o);
+    return o;
+}
+/** Simteks'e yazma başarılı: Dokuma Depo satırları taze okunur */
+function boyaSimteksYazdiktanSonra() {
+    try { _dokumaDepoKdSatirlariCache = []; } catch (e) { /* ekran yüklenmemiş */ }
+    _boyaSimteks.partiSorulan.clear();
+    if (typeof erpSyncTablesBackground === 'function') erpSyncTablesBackground(['kumas_stok']);
+    if (typeof appMode !== 'undefined' && (appMode === 'DOKUMA_DEPO' || (appMode === 'SEVKIYAT' && sevkiyatMerkezGrup === 'DOKUMA_DEPO'))) dokumaDepoYenileAktifEkran();
+}
+function boyaSimteksDuzeltOnayMesaji(r, islem) {
+    const sil = islem === 'sil';
+    if (r.tur === 'TAMIR') return sil ? 'Dokuma Depo\'daki boyalı çıkış satırı da silinecek (mal depoya geri döner).' : 'Dokuma Depo\'daki boyalı çıkış satırı da düzelecek.';
+    return sil ? 'Dokuma Depo\'daki boyalı giriş satırı da silinecek.' : 'Dokuma Depo\'daki boyalı giriş satırı da düzelecek.';
+}
+
+/* ── Hata metinleri (50 boyaHataMetni önce buna sorar; null = bu hata Simteks'in değil) ── */
+function boyaSimteksHataMetni(r) {
+    if (!r) return null;
+    const a = String(r.alan || ''), m = String(r.mesaj || '');
+    if (r.err === 'limit' && a === 'kova') {
+        const k = r.kova || {}, kal = r.kalan || {};
+        const parti = k.parti ? `parti ${k.parti}${k.k2 ? ' · 2. kalite' : ''}` : 'boyalı satır';
+        if (r.istenen) return `Boyalı kovada (${parti}) kalan ${boyaFmt(kal.mt)} m · ${boyaFmt(kal.kg)} kg · ${boyaFmt(kal.top, 0)} top; daha fazlası tamire çıkamaz.`;
+        return /sevk edildi/.test(m) ? m + '.' : `Boyalı kovada (${parti}) kalan eksiye düşüyor; önce Dokuma Depo'dan sevki geri alın.`;
+    }
+    if (a.startsWith('fason_kaynak.kova') || /Simteks/.test(m)) return `${m || 'Boyalı kova geçersiz'}. Seçimi kontrol edip yeniden deneyin.`;
+    return null;
+}
+
+/* ── Defter "Hedef / kaynak" hücresi (54 boyaFasonDefterHucre devreder) ── */
+/** null = Simteks satırı değil */
+function boyaSimteksDefterHucre(r) {
+    if (!boyaSimteksSatiriMi(r)) return null;
+    if (r.tur === 'DONUS') return pdfEsc(`→ Simteks · parti ${boyaBuyuk(String(r.parti_no || '').trim()) || '—'}`);   // depo satırındaki parti büyük harf (O21)
+    const d = _boyaSimteks.partiler.get(String(r.id));
+    if (!d) boyaSimteksPartiIste(r);
+    return pdfEsc('← Simteks' + (d ? ` · ${d.parti}${d.k2 ? ' · 2. kalite' : ''}` : ''));
+}
+/** Tamir satırlarının partisi depo notundan; çizimde toplanan satırlar TEK istekte okunur */
+function boyaSimteksPartiIste(r) {
+    const id = String(r.id), d = _boyaSimteks;
+    if (d.partiSorulan.has(id) || !Array.isArray(r.depo_ids) || !r.depo_ids.length || typeof sb === 'undefined' || !sb) return;
+    d.partiSorulan.add(id);
+    d.bekleyen.push(r);
+    if (d.bekleyen.length === 1) setTimeout(boyaSimteksPartiOku, 0);
+}
+async function boyaSimteksPartiOku() {
+    const d = _boyaSimteks, l = d.bekleyen.splice(0), m = new Map();
+    l.forEach(r => r.depo_ids.forEach(x => m.set(String(x), String(r.id))));
+    if (!m.size) return;
+    try {
+        const { data, error } = await sb.from('kumas_stok').select('id,notlar').in('id', [...m.keys()]);
+        if (error) throw error;
+        (data || []).forEach(x => { const c = boyaSimteksDokCoz(x); if (c) d.partiler.set(m.get(String(x.id)), c); });
+        boyaSimteksEkranTazele();
+    } catch (e) { l.forEach(r => d.partiSorulan.delete(String(r.id))); }
+}
+
+/* ── "→ Simteks depoya al" (O14; hedefsiz kumaş dönüşü; HAREKET_DUZELT {id, hedef}) ── */
+/** Defterde "→ Fasona gönder"in yanındaki düğme (aynı koşullarda) */
+function boyaSimteksDefterDugme(r) {
+    return boyaSimteksKipiAcik()
+        ? ` <button type="button" class="btn-pro btn-ghost-pro" style="padding:2px 7px;font-size:10px;white-space:nowrap" onclick="boyaSimteksAlAc(${Number(r.grup_id)}, ${Number(r.id)})">→ Simteks depoya al</button>` : '';
+}
+async function boyaSimteksAlAc(grupId, hid) {
+    if (!boyaYetkiliMi() || !boyaSimteksKipiAcik()) return;
+    const satirlar = await boyaGrupHareketleriOku(grupId, false);
+    const h = satirlar.find(x => String(x.id) === String(hid));
+    if (!h || h.iptal || h.tur !== 'DONUS' || h.depo_hedef) { erpToast('Dönüş bulunamadı ya da hedefi verilmiş — liste yenileniyor.', 'error'); boyaYenile(); return; }
+    if (!boyaSahipMi(h)) { erpToast('Bu dönüşe hedefi giren kişi ya da yönetici verebilir.', 'error', 6000); return; }
+    const is = boyaIsBul(h.is_id), g = boyaGrupBul(grupId);
+    if (!is || is.durum !== 'ACIK' || !g || g.durum !== 'ACIK') { erpToast('Yalnız açık renk işinin dönüşü depoya alınır.', 'error'); return; }
+    if (!boyaFasonIsUygunMu(is)) { erpToast('Stok için boyanan mal Simteks depoya alınamaz.', 'error'); return; }
+    try { await boyaFasonVeriYukle(is.siparis_id); } catch (e) { erpToast('Sipariş kalemleri okunamadı: ' + String((e && e.message) || e).slice(0, 120), 'error', 6000); return; }
+    if (!boyaSimteksKalemUygunMu(is.siparis_id, boyaSimteksKalemi(is, null))) {   // O22
+        erpToast('Bu adet kalemi kumaş planına bağlı değil — Simteks depoya alınamaz. Ürün Ağacı\'nda kumaş planını bağlayın ya da fasona gönderin.', 'error', 8000); return;
+    }
+    const st = { tur: 'DONUS', sid: is.siparis_id, isId: is.id, hid: h.id, ki: boyaSimteksKalemi(is, null), secim: 'SIMTEKS', mevcut: false, simteksMevcut: false, hata: '' };
+    _boya.form = { tur: 'SIMTEKSE', hid: h.id, isId: is.id, grupId: g.id, mt: Number(h.mt) || 0, toplar: Array.isArray(h.toplar) ? h.toplar : [], parti: h.parti_no || '', st };
+    const ozet = `${boyaTarihYaz(h.tarih)} · ${boyaFmt(h.mt)} m · ${boyaFmt(h.kg)} kg · ${boyaFmt(h.top_adet, 0)} top${h.parti_no ? ' · parti ' + h.parti_no : ''}`;
+    boyaPencereAc(boyaPencereBaslik('→', pdfEsc(`Simteks depoya al — ${is.no}`), pdfEsc(`${is.renk_ad} · ${ozet}`))
+        + `<div style="display:flex;flex-direction:column;gap:12px"><div id="bhf-fason"></div>
+        <div id="boya-form-hata" style="display:none;font-size:12px;color:var(--rose-c)"></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+            <button type="button" class="btn-pro btn-ghost-pro" style="padding:8px 14px" onclick="boyaPencereKapat()">Vazgeç</button>
+            <button type="button" id="bhf-kaydet" class="btn-pro btn-primary-pro" style="padding:8px 20px" onclick="boyaSimteksAlKaydet()">Simteks depoya al</button>
+        </div></div>`, 640);
+    boyaSimteksAlCiz();
+}
+function boyaSimteksAlCiz() {
+    const f = _boya.form, kok = document.getElementById('bhf-fason');
+    if (!f || f.tur !== 'SIMTEKSE' || !kok) return;
+    const p = boyaSimteksBolumIc(f.st, boyaIsBul(f.isId));
+    kok.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">${p.ic}</div>${p.alt}`;
+}
+async function boyaSimteksAlKaydet() {
+    const f = _boya.form;
+    if (!f || f.tur !== 'SIMTEKSE' || _boya.mesgul) return;
+    boyaFormHata('');
+    const a = boyaSimteksIstekAlani(f.st, f.mt, { parti: f.parti, toplar: f.toplar });
+    if (!a || a.hata) return boyaFormHata((a && a.hata) || 'Simteks hedefi kurulamadı.');
+    if (!(await erpAskConfirm(a.onay + '. Kaydedilsin mi?'))) return;
+    boyaDugme('bhf-kaydet', true);
+    const r = await boyaHareketHedefYaz(f.hid, a.ek, boyaSimteksOpt({ neden: '' }, 'DONUS'));
+    boyaDugme('bhf-kaydet', false);
+    if (!r || !r.ok) return boyaFormHata(boyaHataMetni(r));
+    boyaSimteksYazdiktanSonra();
+    await boyaYazdiktanSonra(f.isId, '✓ Dönüş Simteks Dokuma Depo\'ya boyalı olarak alındı', f.grupId);
+}
+
+/* ── Dokuma Depo boyalı satırından "Tamire" (O9): Boyahane tamir penceresi, kova seçili ── */
+/** 50 boyaHareketFormAc: Boyahane yetkisi olmayan Dokuma Depo kullanıcısı da yalnız bu yoldan açar */
+function boyaSimteksFormIzni(tur) { return tur === 'TAMIR' && !!_boyaSimteks.onSecim && boyaSimteksTamirYetkiliMi(); }
+async function boyaSimteksTamirAc(rowId) {
+    if (!boyaSimteksKurulu() || !boyaSimteksTamirYetkiliMi()) { erpToast('Boyahaneye tamir yetkiniz yok.', 'error'); return; }
+    const row = (_dokumaDepoKdSatirlariCache || []).find(r => String(r.id) === String(rowId));
+    if (!row || !row.boya) { erpToast('Satır bulunamadı — Dokuma Depo ekranını yenileyin.', 'error'); return; }
+    if (typeof boyaDepoKuruluYokla === 'function') await boyaDepoKuruluYokla();
+    if (!(await boyaYukle(false))) { erpToast('Boyahane verisi okunamadı — sayfayı yenileyip tekrar deneyin.', 'error', 6000); return; }
+    const is = boyaIsBul(row.boya.isId);
+    if (!is) { erpToast('Boya işi listede yok — Boyahane ekranından açın.', 'error', 6000); return; }
+    const g = boyaGrupBul(is.grup_id);
+    if (is.durum !== 'ACIK' || !g || g.durum !== 'ACIK') { erpToast(`${is.no} kapalı; tamire göndermek için Boyahane ekranından yeniden açın.`, 'error', 7000); return; }
+    const anahtar = Object.keys(row.kalem_kalan || {})[0] || '';
+    _boyaSimteks.onSecim = { isId: is.id, kova: boyaSimteksKovaAnahtar(Number(anahtar.split('|')[1]), !!row.boya.k2, row.boya.parti) };
+    await boyaHareketFormAc({ isId: is.id, grupId: g.id }, 'TAMIR');
+    _boyaSimteks.onSecim = null;
+}
+
+/* ── Müşteri ikinci adımı (O13) ───────────────────────────────────────── */
+/** Dönüş kaydedildikten sonra: o dönüşün 1. kalite kovasının Dokuma Depo satırını bulur, 02'nin müşteri formunu dolu açar. Vazgeçilir / düşerse mal boyalı satırda kalır. */
+async function boyaSimteksMusteriAdim(st, cevap, toplar) {
+    const kalir = 'Mal Dokuma Depo\'da boyalı satırda; müşteri sevkini oradan yapabilirsiniz.';
+    try {
+        const bir = (toplar || []).filter(t => !t.k2);
+        const mt1 = bir.reduce((a, t) => a + (Number(t.mt) || 0), 0), kg1 = bir.reduce((a, t) => a + (Number(t.kg) || 0), 0);
+        const kv = ((cevap && cevap.kovalar) || []).find(k => !k.k2);
+        if (!(mt1 > 0) || !kv) { erpToast(kalir, 'warn', 8000); return; }
+        _dokumaDepoKdSatirlariCache = [];
+        const satirlar = await dtDokumaDepoKdTopluYukle();
+        const anahtar = `${kv.siparis_id}|${kv.kalem_idx}`;
+        const row = (satirlar || []).find(x => x && x._kaynak === 'BOYALI' && x.boya && !x.boya.k2 && String(x.boya.isId) === String(st.isId) && x.boya.parti === kv.parti && x.kalem_kalan && x.kalem_kalan[anahtar]);
+        if (!row) { erpToast(kalir, 'warn', 8000); return; }
+        const kal = row.kalem_kalan[anahtar];
+        const mt = Math.min(mt1, Number(kal.mt) || 0), kg = Math.min(kg1, Number(kal.kg) || 0);
+        const urun = [row.urun_ad || row.kumas_cinsi, row.urun_desen, row.urun_ebat].filter(Boolean).join(' · ') + ` · 🎨 boyalı · parti ${kv.parti}`;
+        const teslim = await dokumaDepoMusteriSevkFormAc([{ rowId: row.id, sno: row.lot_no || '', urun, renk: row.renk || '', firma: row.firma || '', adet: 0, mt, kg }]);
+        if (!teslim) { erpToast(kalir, 'warn', 8000); return; }
+        const hatalar = [];
+        const ok = await dokumaDepoSevkEt(row.id, { hedef: 'MUSTERI', mt, kg, adet: 0, satir: row, musteriAd: teslim.musteri, teslim, hatalar, silentToast: true });
+        if (ok) erpToast('✓ Müşteri sevki yazıldı (sevkiyat fişi hazır).', 'success', 6000);
+        else erpToast((hatalar[0] ? hatalar[0] + ' — ' : '') + kalir, 'error', 9000);
+    } catch (e) {
+        erpToast(kalir + ' (' + String((e && e.message) || e).slice(0, 120) + ')', 'error', 9000);
+    }
 }
