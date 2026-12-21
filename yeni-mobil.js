@@ -16,13 +16,13 @@
         'DOKUMA_TAKIP', 'TEZGAH_PLANLAMA', 'DOKUMA_FASON_TAKIP',
         'KONFEKSIYON_KESIM', 'KONFEKSIYON_YIKAMA', 'KONFEKSIYON_KALITE', 'KONFEKSIYON_PLANLAMA', 'FASON_TAKIP',
         'PLANLAMA', 'SEVKIYAT', 'RAPORLAR', 'YAPILACAKLAR',
-        'NUMUNE', 'KART_LISTE', 'URUN_AGACI', 'TEKNIK_FOY', 'IPLIK_KART_GIRIS', 'KUMAS_KART_GIRIS', 'MAMUL_KART_GIRIS',
+        'NUMUNE', 'KART_LISTE', 'URUN_AGACI', 'TEKNIK_FOY', 'IPLIK_KART_GIRIS', 'KUMAS_KART_GIRIS', 'MAMUL_KART_GIRIS', 'BOYA_TAKIP',
         'GUNLUK_ISLEMLER', 'KULLANICI_YONETIMI', 'STOK_SAYIM', 'DIAGNOSTICS']);
     /* Ana programın menüsünde olup mobilde kendi ekranı OLMAYANLAR (26.10.2026, tam denetim): listede görünmez, eski bağlantıyla
        gelinirse masaüstündeki karşılığına açılır. Yeni sipariş = yazma formu (mobil salt okunur → Siparişler); Depo girişi =
-       masaüstünde de İplik stoğuna açılır (06 setAppMode); Konfeksiyon = menüde ekran değil, Kesim / Kalite / Planlama yetkisi;
-       Boyahane (16.11.2026, 1. aşama) = yazma ekranı, mobil salt okunur — telefon ekranı 7. aşamada, o zamana kadar listede görünmez. */
-    const MOBILDE_YOK = { SIPARIS_GIRIS: 'SIPARIS_LISTE', DEPO_HAREKET: 'IPLIK', KONFEKSIYON: 'KONFEKSIYON_KESIM', BOYA_TAKIP: 'DASHBOARD' };
+       masaüstünde de İplik stoğuna açılır (06 setAppMode); Konfeksiyon = menüde ekran değil, Kesim / Kalite / Planlama yetkisi.
+       Boyahane (E5, 16.12.2026) telefonda salt okunur (byEkranCiz): teslim / dönüş / bitti / iş açma ana programda. */
+    const MOBILDE_YOK = { SIPARIS_GIRIS: 'SIPARIS_LISTE', DEPO_HAREKET: 'IPLIK', KONFEKSIYON: 'KONFEKSIYON_KESIM' };
     /* İki yerleşim: geliştirme (mobil-yeni/mobil.html, çekirdek ../assets/) ve yükleme paketi (mobil/YUKLE-BUNU, hepsi
        aynı klasörde: yeni-mobil.html + erp-core.js — scripts/sync-mobil-assets.js yazar) */
     const GELISTIRME = /\/mobil-yeni\//.test(location.pathname);
@@ -109,7 +109,7 @@
     };
     /* Görselin menü dışında kullandığı ekrana özel simgeler (Sevkiyat merkezi / Depo hareketleri: stok türü; ana sayfa düğmeleri) */
     const EKRAN_OZEL = { IPLIK: 'iplik', KUMAS: 'kumas', MAMUL_DEPO: 'mamul', DEPO_HAREKET: 'giris', KONFEKSIYON_KESIM: 'makas',
-        KONFEKSIYON: 'konfeksiyon', IPLIK_KART_GIRIS: 'kart', KUMAS_KART_GIRIS: 'kart', MAMUL_KART_GIRIS: 'kart' };
+        KONFEKSIYON: 'konfeksiyon', IPLIK_KART_GIRIS: 'kart', KUMAS_KART_GIRIS: 'kart', MAMUL_KART_GIRIS: 'kart', BOYA_TAKIP: 'a-topboya' };
     const ekranSimge = kod => EKRAN_OZEL[kod] || EKRAN_SIMGE[kod] || 'liste';
     /* Ekranlar sekmesi grup kartı → görsel kenar çubuğundaki karşılığı */
     const GRUP_SIMGE = { genel: 'home', siparis: 'siparis', depo: 'depo', dokuma: 'dokuma', terbiye: 'terbiye', konfeksiyon: 'konfeksiyon', kart: 'kart', sistem: 'yonetim', yonetim: 'yonetim' };
@@ -530,6 +530,8 @@
         gun: 'HEPSI',
         /* numune tür / durum, kart grubu */
         nmTur: 'KUMAS', nmDurum: 'ACIK', kSekme: 'IPLIK',
+        /* Boyahane durum süzgeci */
+        byDurum: 'ACIK',
         /* günlük işlemler gün / kişi / tür, sayım tipi / ekran, fason defter türü, konfeksiyon fason görünümü */
         giGun: '', giKisi: '', giTur: '', syTip: 'MAMUL', syEkran: 'SAYIM', dfTur: 'HEPSI', kfsGor: 'SIPARIS' });
     D.st = stBos();
@@ -788,6 +790,7 @@
         if (KONF_EKRANLAR.includes(D.ekran)) { kap.innerHTML = konfGovde(); return; }
         if (PLAN_EKRANLAR.includes(D.ekran)) { kap.innerHTML = planGovde(); return; }
         if (EK5_EKRANLAR.includes(D.ekran)) { kap.innerHTML = ek5Govde(); return; }
+        if (BY_EKRANLAR.includes(D.ekran)) { kap.innerHTML = byGovde(); return; }
         if (YON_EKRANLAR.includes(D.ekran)) { kap.innerHTML = yonGovde(); return; }
         kap.innerHTML = D.ekran === 'DEPO_HAREKET_LISTE' ? defterGovde() : D.ekran === 'DOKUMA_DEPO' ? ddGovde() : D.ekran === 'MUHASEBE_FIS' ? fisGovde() : stokGrupGovde(D.ekran);
     }
@@ -798,14 +801,16 @@
        Dokuma fason  dokumaFasonListeModeli · dokumaFasonIplikHesabi / Satirlari (14) · fasonCbListeModeli (41) ════ */
     const DOKUMA_EKRANLAR = ['DOKUMA_TAKIP', 'TEZGAH_PLANLAMA', 'DOKUMA_FASON_TAKIP'];
     /* form = seçili siparişin modeli { sid, m }; formOku / hareket / tp / fs = okundu mu (…Yuk = okunuyor) */
-    D.dk = { form: null, formOku: false, formOkuYuk: false, hareket: false, hareketYuk: false, tp: false, tpYuk: false, fs: false, fsYuk: false, hata: '' };
+    /* hata = okuma başına { ne: metin }. Hata almış okuma kendiliğinden YENİDEN İSTENMEZ (17.12.2026: sonsuz istek döngüsü) —
+       yeni deneme yalnız Yenile, ekrana yeniden giriş (ciz temizler) ya da başka sipariş / süzgeç seçimiyle */
+    D.dk = { form: null, formOku: false, formOkuYuk: false, hareket: false, hareketYuk: false, tp: false, tpYuk: false, fs: false, fsYuk: false, hata: {} };
     async function dkYukle(ne, fn) {
         const yuk = ne + 'Yuk';
         if (D.dk[yuk]) return;
-        D.dk[yuk] = true; D.dk.hata = ''; ciz();
+        D.dk[yuk] = true; delete D.dk.hata[ne]; ciz();
         const t0 = performance.now();
         try { await fn(); D.dk[ne] = true; }
-        catch (e) { D.dk.hata = 'Okunamadı: ' + (e && e.message ? e.message : e); }
+        catch (e) { D.dk.hata[ne] = 'Okunamadı: ' + (e && e.message ? e.message : e); }
         finally { D.dk[yuk] = false; D.sure[ne] = Math.round(performance.now() - t0); ciz(); }
     }
     const dkFormYukle = (sid) => dkYukle('formOku', async () => { D.dk.form = null; D.dk.form = { sid, m: await dtFormVerisi(sid) }; });
@@ -813,7 +818,13 @@
     const dkTpYukle = (zorla) => dkYukle('tp', () => tpYukle(!!zorla));
     const dkFsYukle = (zorla) => dkYukle('fs', () => Promise.all([dokumaFasonSiparisleriYukle(!!zorla), fasonAkisYukle(!!zorla)]));
     const dkBekliyor = (metin) => `<div class="kartlar"><div class="sip-kart"><div class="bos">${esc(metin)}</div></div></div>`;
-    const dkHata = () => D.dk.hata ? `<div class="kartlar"><div class="sip-kart"><div class="bos" style="color:#B42318">${esc(D.dk.hata)}</div></div></div>` : '';
+    const dkHata = (ne) => D.dk.hata[ne] ? `<div class="kartlar"><div class="sip-kart"><div class="bos" style="color:#B42318">${esc(D.dk.hata[ne])}</div></div></div>` : '';
+    /* henüz okunmamış gövde: okumayı bir kez ister; hata aldıysa istemez, metnini gösterir */
+    function dkIste(ne, yukle, metin) {
+        if (D.dk.hata[ne]) return dkHata(ne);
+        if (!D.dk[ne + 'Yuk']) setTimeout(yukle, 0);
+        return dkBekliyor(metin);
+    }
     const sayiMt = (n) => `${fmt1(n)} m`;
 
     function dokumaEkranCiz() {
@@ -869,8 +880,7 @@
             return `<div class="kartlar"><div class="soluk" style="padding:0 4px">Dokuma girişlerini görmek için sipariş seçin</div>${kartlar || '<div class="sip-kart"><div class="bos">Açık sipariş yok.</div></div>'}${dahaDugme(l.length)}</div>`;
         }
         if (!D.dk.form || String(D.dk.form.sid) !== String(s.sid)) {
-            if (!D.dk.formOkuYuk) setTimeout(() => dkFormYukle(s.sid), 0);
-            return dkHata() || dkBekliyor('Siparişin dokuma kayıtları okunuyor…');
+            return dkIste('formOku', () => dkFormYukle(s.sid), 'Siparişin dokuma kayıtları okunuyor…');
         }
         const m = D.dk.form.m;
         if (!m) return dkBekliyor('Sipariş bulunamadı.');
@@ -910,8 +920,7 @@
     }
     function dtHareketGovde() {
         if (!D.dk.hareket) {
-            if (!D.dk.hareketYuk) setTimeout(() => dkHareketYukle(false), 0);
-            return dkHata() || dkBekliyor('Dokuma girişleri okunuyor…');
+            return dkIste('hareket', () => dkHareketYukle(false), 'Dokuma girişleri okunuyor…');
         }
         const s = D.st;
         const md = dtRaporModeli(_dtRaporVeri.girisler || [], { donem: s.donem, tarih: s.tarih, q: s.ara, kaynak: s.kaynak });
@@ -945,8 +954,7 @@
     function tpFiltreKur() { _tpFiltre.q = D.st.ara; _tpFiltre.durum = D.st.tpDurum; _tpFiltre.tip = D.st.tpTip; }   /* ana programın süzgeç durumu (mobilde ekranı yok) */
     function tezgahGovde() {
         if (!D.dk.tp) {
-            if (!D.dk.tpYuk) setTimeout(() => dkTpYukle(false), 0);
-            return dkHata() || dkBekliyor('Tezgahlar okunuyor…');
+            return dkIste('tp', () => dkTpYukle(false), 'Tezgahlar okunuyor…');
         }
         tpFiltreKur();
         const s = D.st;
@@ -1012,8 +1020,7 @@
     const FS_DURUM = { KAPANDI: ['✓ Bitti', '#067647', '#E7F6EC'], TAMAM: ['Tamam', '#067647', '#E7F6EC'], KISMI: ['Kısmi geldi', '#B54708', '#FEF4E6'], FASONDA: ['Fasonda', '#0B7EA8', '#E3F4FA'] };
     function fasonGovde() {
         if (!D.dk.fs) {
-            if (!D.dk.fsYuk) setTimeout(() => dkFsYukle(false), 0);
-            return dkHata() || dkBekliyor('Dokuma fason kayıtları okunuyor…');
+            return dkIste('fs', () => dkFsYukle(false), 'Dokuma fason kayıtları okunuyor…');
         }
         const s = D.st;
         if (s.fsSekme === 'COZGU' || s.fsSekme === 'BUKUM') return fasonCbGovde(s.fsSekme === 'COZGU' ? 'C' : 'B');
@@ -1144,8 +1151,7 @@
         if (D.ekran === 'KONFEKSIYON_PLANLAMA') return kpGovde();
         if (D.ekran === 'FASON_TAKIP') return kfsGovde();
         if (!D.dk.kf) {
-            if (!D.dk.kfYuk) setTimeout(() => kfYukle(false), 0);
-            return dkHata() || dkBekliyor('Kesim / yıkama / kalite kayıtları okunuyor…');
+            return dkIste('kf', () => kfYukle(false), 'Kesim / yıkama / kalite kayıtları okunuyor…');
         }
         if (D.ekran === 'KONFEKSIYON_KESIM') return kesimGovde();
         if (D.ekran === 'KONFEKSIYON_YIKAMA') return yikamaGovde();
@@ -1257,8 +1263,7 @@
     function kpGovde() {
         const s = D.st;
         if (!D.dk.kpOku) {
-            if (!D.dk.kpOkuYuk) setTimeout(kpYukle, 0);
-            return dkHata() || dkBekliyor('Planlama siparişleri okunuyor…');
+            return dkIste('kpOku', kpYukle, 'Planlama siparişleri okunuyor…');
         }
         const kp = D.dk.kp;
         if (!s.sid) {
@@ -1292,8 +1297,7 @@
     function kfsGovde() {
         const s = D.st;
         if (!D.dk.kfs) {
-            if (!D.dk.kfsYuk) setTimeout(() => kfsYukle(false), 0);
-            return dkHata() || dkBekliyor('Fason kayıtları okunuyor…');
+            return dkIste('kfs', () => kfsYukle(false), 'Fason kayıtları okunuyor…');
         }
         if (s.kfsGor === 'FIRMA') return fasonCariGovde('KONF');
         if (s.kfsGor === 'DEFTER') return fasonDefterGovde('KONF');
@@ -1384,8 +1388,7 @@
     function plGovde() {
         const s = D.st;
         if (!D.dk.plOku) {
-            if (!D.dk.plOkuYuk) setTimeout(() => plYukle(false), 0);
-            return dkHata() || dkBekliyor('Planlama: ürün bazlı veriler okunuyor…');
+            return dkIste('plOku', () => plYukle(false), 'Planlama: ürün bazlı veriler okunuyor…');
         }
         const m = D.dk.pl;
         if (s.plSekme === 'UYARI') {
@@ -1478,8 +1481,7 @@
     function ydGovde() {
         const s = D.st;
         if (!D.dk.yd) {
-            if (!D.dk.ydYuk) setTimeout(() => ydYukle(false), 0);
-            return dkHata() || dkBekliyor('Yapılacaklar okunuyor…');
+            return dkIste('yd', () => ydYukle(false), 'Yapılacaklar okunuyor…');
         }
         const m = planlamaTodoListeModeli();
         const kaynak = s.ydDurum === 'BITTI' ? m.bitmis : s.ydDurum === 'HEPSI' ? m.hepsi : m.acik;
@@ -1601,8 +1603,7 @@
     }
     function rpGovde() {
         if (!D.dk.rp) {
-            if (!D.dk.rpYuk) setTimeout(() => rpYukle(false), 0);
-            return dkHata() || dkBekliyor('Rapor verileri okunuyor…');
+            return dkIste('rp', () => rpYukle(false), 'Rapor verileri okunuyor…');
         }
         if (!_raporVeri.olaylar) return dkBekliyor(_raporVeri.hata || 'Rapor verisi yok.');
         let p;
@@ -1652,8 +1653,7 @@
     function nmGovde() {
         const s = D.st;
         if (!D.dk.nm) {
-            if (!D.dk.nmYuk) setTimeout(() => nmYukle(false), 0);
-            return dkHata() || dkBekliyor('Numuneler okunuyor…');
+            return dkIste('nm', () => nmYukle(false), 'Numuneler okunuyor…');
         }
         if (_numune.tabloYok) return dkBekliyor('Numune tablosu henüz kurulmamış.');
         if (_numune.hata) return dkBekliyor('Numuneler okunamadı: ' + _numune.hata);
@@ -1734,8 +1734,7 @@
     function uaGovde() {
         const s = D.st;
         if (!D.dk.uaOku) {
-            if (!D.dk.uaOkuYuk) setTimeout(uaYukle, 0);
-            return dkHata() || dkBekliyor('Ürün ağaçları okunuyor…');
+            return dkIste('uaOku', uaYukle, 'Ürün ağaçları okunuyor…');
         }
         if (!s.sid) {
             const l = kfAra(D.dk.ua, x => [x.sno, x.firma]);
@@ -1855,8 +1854,7 @@
                 <span class="bant-baslik">${esc(modAd('DIAGNOSTICS'))}</span><button class="yuvarlak-dugme ${D.dk.tnYuk ? 'donuyor' : ''}" data-is="st-yenile" aria-label="Yeniden test et">${gs('yenile', 19)}</button></div>
                 <span class="bant-alt">Bağlantı, tablo erişimi ve önbellek — ana programın testiyle aynı</span></div>`;
         if (!D.dk.tn) {
-            if (!D.dk.tnYuk) setTimeout(tnYukle, 0);
-            return bas + (dkHata() || dkBekliyor('Test ediliyor…'));
+            return bas + dkIste('tn', tnYukle, 'Test ediliyor…');
         }
         const m = D.dk.tnVeri || {};
         const durum = (ok, metin, ek) => `<div class="bilgi-satir"><span style="display:flex;align-items:center;gap:8px;min-width:0"><span class="nokta-k" style="background:${ok ? '#17B26A' : '#F04438'}"></span><span class="tek-satir">${esc(metin)}</span></span><span class="d" style="color:${ok ? '#067647' : '#B42318'}">${esc(ek)}</span></div>`;
@@ -1888,8 +1886,7 @@
         const s = D.st;
         if (!erpIsAdmin()) return yalnizYonetici();
         if (!D.dk.gi) {
-            if (!D.dk.giYuk) setTimeout(() => giYukle(false), 0);
-            return dkHata() || dkBekliyor('Günün işlemleri okunuyor…');
+            return dkIste('gi', () => giYukle(false), 'Günün işlemleri okunuyor…');
         }
         const lm = gunlukListeModeli(_gunluk.satirlar, { kisi: s.giKisi, tur: s.giTur, ara: s.ara });
         const satirlar = lm.gorunen.slice(0, s.limit).map((x, i) => {
@@ -1926,8 +1923,7 @@
         const s = D.st;
         if (!erpIsAdmin()) return yalnizYonetici();
         if (!D.dk.kyOku) {
-            if (!D.dk.kyOkuYuk) setTimeout(kyYukle, 0);
-            return dkHata() || dkBekliyor('Kullanıcılar okunuyor…');
+            return dkIste('kyOku', kyYukle, 'Kullanıcılar okunuyor…');
         }
         const h = erpAktifHesapla();
         const aktif = (un) => h && h.kisiler.find(k => String(k.username || '').toLowerCase() === String(un || '').toLowerCase());
@@ -1962,8 +1958,8 @@
     function syGovde() {
         const s = D.st;
         if (!ykYetki('STOK_SAYIM')) return dkBekliyor('Stok sayımı yetkiniz yok.');
-        if (!D.dk.sy && !D.dk.syYuk) setTimeout(syYukle, 0);
-        if (s.syEkran === 'RAPOR') return syRaporGovde();
+        if (!D.dk.sy && !D.dk.syYuk && !D.dk.hata.sy) setTimeout(syYukle, 0);
+        if (s.syEkran === 'RAPOR') return dkHata('sy') + syRaporGovde();
         sayimOturumHazirla();
         _sayimAra = s.ara;
         const mamul = _sayimTip === 'MAMUL';
@@ -2006,7 +2002,7 @@
                 : `<button class="cip secili" style="flex:none" data-is="sy-durum" data-d="BASLAT">${_sayimDurum === 'DURAKLATILDI' ? 'Devam et' : 'Sayım başlasın'}</button>`}</div>
             ${_sayimDurum !== 'KAPALI' && paket.sayilanlar.length ? `<button class="ana-dugme" data-is="sy-tamam">Sayım tamamlandı (${paket.sayilanlar.length} kalem)</button>` : ''}</div>`;
         const bos = _sayimMobilFiltre === 'SAYILAN' ? 'Henüz sayılan ürün yok.' : 'Sayılacak ürün kalmadı.';
-        return `${bar}<div class="kartlar">${kartlar || `<div class="sip-kart"><div class="bos">${bos}</div></div>`}${dahaDugme(l.length)}</div>`;
+        return `${dkHata('sy')}${bar}<div class="kartlar">${kartlar || `<div class="sip-kart"><div class="bos">${bos}</div></div>`}${dahaDugme(l.length)}</div>`;
     }
     function syRaporGovde() {
         const s = D.st;
@@ -2170,6 +2166,170 @@
         stokGovdeTazele();
     }
 
+    /* ════ BOYAHANE (E5 D10) — SALT OKUNUR; sayılar ve yazılar ana programın fonksiyonlarından, burada hesap yok:
+       liste boyaListeModeli (50) · grup ayrıntısı boyaGrupAyrintiModeli (50) · defter boyaDefterSirala / boyaDefterSatirModeli (50)
+       · "Hedef / kaynak" boyaHedefHucre + boyaHedefKolonuVar (57) · depo bağı + SF numarası boyaDepoBagMetni (52).
+       Teslim / dönüş / tamir / bitti / iş açma / renk kartı / talimat ana programda. ════ */
+    const BY_EKRANLAR = ['BOYA_TAKIP'];
+    Object.assign(D.dk, { by: false, byYuk: false, byDeneme: 0, byHar: {} });
+    const byYukle = (zorla) => {
+        D.dk.byDeneme = Date.now();
+        return dkYukle('by', async () => {
+            await boyaYukle(!!zorla);
+            if (zorla) { D.dk.byHar = {}; _boya.hareketler.forEach(v => { v.zaman = 0; }); }   /* açık ayrıntının hareketleri yeniden okunur */
+        });
+    };
+    const BY_DURUM_RENK = { ACIK: ['#175CD3', '#E8F1FD'], BITTI: ['#067647', '#E7F6EC'], KAPALI: ['#067647', '#E7F6EC'], IPTAL: ['#475467', '#F2F4F7'] };
+    const byHap = (kod, ad) => { const [r, z] = BY_DURUM_RENK[kod] || BY_DURUM_RENK.IPTAL; return `<span class="hap" style="background:${z};color:${r}">${esc(ad)}</span>`; };
+    const bySayi = (ad, metin, renk) => `<span><span class="soluk">${ad}</span> <b${renk ? ` style="color:${renk}"` : ''}>${esc(metin)}</b></span>`;
+    const byEksi = (mt, kg, km) => Number(kg) < -1e-9 || (km && Number(mt) < -1e-9);
+
+    function byEkranCiz() {
+        if (D.dk.by && !D.dk.byYuk && Date.now() - D.dk.byDeneme > 60000) setTimeout(() => byYukle(false), 0);   /* masaüstü ekranı gibi 60 sn taze */
+        return stokEkranBas(modAd('BOYA_TAKIP'), 'Sipariş, müşteri, renk, firma, iş no…',
+            [sekmeCip('byDurum', [['ACIK', 'Açık'], ['BITTI', 'Bitti'], ['HEPSI', 'Hepsi']])], byGovde());
+    }
+    function byGovde() {
+        const s = D.st;
+        if (!D.dk.by) return dkIste('by', () => byYukle(false), 'Boyahane okunuyor…');
+        if (_boya.kurulu === false) return dkBekliyor('Boyahane kurulumu henüz yapılmamış.');
+        if (!_boya.yuklendi) return dkBekliyor('Boyahane okunamadı: ' + (_boya.hata || 'yenile ile tekrar deneyin.'));
+        Object.assign(_boya.suzgec, { durum: s.byDurum, firma: '', tur: '', ara: s.ara });
+        const m = boyaListeModeli(), bugun = boyaBugun();
+        const kartlar = m.slice(0, s.limit).map(x => bySiparisHtml(x, bugun)).join('');
+        return `<div class="kartlar">${kartlar || '<div class="sip-kart"><div class="bos">Kayıt yok.</div></div>'}${dahaDugme(m.length)}</div>`;
+    }
+    function bySiparisHtml(x, bugun) {
+        const sy = x.sayilar, km = sy.kumas, gec = x.acikIs > 0 && x.termin && x.termin < bugun;
+        const durumAd = x.durum === 'ACIK' ? 'Açık' : (BOYA_DURUM[x.durum] || [x.durum])[0];
+        const ic = boyaGrupKipi()
+            ? (x.gruplar.length ? x.gruplar.slice().sort((a, b) => ((a.durum === 'ACIK') ? 0 : 1) - ((b.durum === 'ACIK') ? 0 : 1) || a.id - b.id).map(g => byGrupHtml(g, x)).join('')
+                : '<div class="bos">Bu siparişin grubu yok.</div>')
+            : x.isler.slice().sort((a, b) => a.id - b.id).map(i => byIsHtml(i)).join('');
+        return `<div class="sip-kart" style="padding:0;gap:0">
+            <div style="display:flex;flex-direction:column;gap:5px;padding:12px">
+                <span class="sip-ust" style="width:100%"><span class="satir-orta"><span class="sip-no">${esc(x.key === 'STOK' ? 'Simteks stok' : x.sno)}</span>
+                    <span class="alt tek-satir">${esc(x.musteri || '')}</span></span>${byHap(x.durum, durumAd)}</span>
+                <span class="soluk">${x.acikIs} / ${x.toplamIs} iş açık · ${x.hamSayisi} ham kumaş${x.termin ? ` · <span style="color:${gec ? '#B42318' : 'inherit'};font-weight:${gec ? 700 : 400}">termin ${boyaTarihYaz(x.termin)}${gec ? ' ⚠' : ''}</span>` : ''}</span>
+                <span style="display:flex;flex-wrap:wrap;gap:2px 12px;font-size:12px">${bySayi('Giden', boyaMtKgMetin(sy.giden.mt, sy.giden.kg, km))}${bySayi('Gelen', boyaMtKgMetin(sy.gelen.mt, sy.gelen.kg, km))}${bySayi('Boyahanede', boyaMtKgMetin(sy.boyahanede.mt, sy.boyahanede.kg, km), byEksi(sy.boyahanede.mt, sy.boyahanede.kg, km) ? '#B54708' : '')}</span>
+            </div>${ic}</div>`;
+    }
+    /* Ham kumaş grubu: başlık düğmesi (dokununca ayrıntı) + renk satırları */
+    function byGrupHtml(g, x) {
+        const km = g.tur === 'KUMAS', anahtar = 'BG|' + g.id, acik = D.st.acik === anahtar;
+        const sip = boyaSiparisIdBul(g.siparis_id);
+        const bag = g.siparis_id != null ? `${sip ? sip.sno : '#' + g.siparis_id}${g.kumas_id ? ' · kumaş ' + g.kumas_id : ''}` : 'Simteks stok';
+        const kapanis = g.durum !== 'KAPALI' ? '' : (km ? `çekme ${boyaFmt(g.cekme_mt)} m · %${boyaFmt(g.cekme_pct)}` : (g.fire_kg != null ? `fire ${boyaFmt(g.fire_kg)} kg` : ''));
+        return `<div style="border-top:1px solid var(--cizgi)${g.durum === 'IPTAL' ? ';opacity:.55' : ''}">
+            <button style="display:flex;flex-direction:column;gap:4px;width:100%;padding:10px 12px;text-align:left" data-is="st-ac" data-d="${anahtar}">
+                <span class="sip-ust" style="width:100%"><span class="satir-orta"><span style="font-weight:600">${esc(g.firma_ad)}</span>
+                    <span class="alt">${esc(g.malzeme_ad || g.malzeme_kod)} · ${esc(g.malzeme_kod)} · ${esc(bag)}</span></span>${byHap(g.durum, (BOYA_GRUP_DURUM[g.durum] || [g.durum])[0])}</span>
+                <span style="display:flex;flex-wrap:wrap;gap:2px 12px;font-size:12px">${bySayi('Giden', boyaMtKgMetin(g.net_giden_mt, g.net_giden_kg, km))}${Number(g.iade_kg) > 0 ? bySayi('İade', boyaMtKgMetin(g.iade_mt, g.iade_kg, km)) : ''}${bySayi('Gelen', boyaMtKgMetin(g.net_gelen_mt, g.net_gelen_kg, km))}${bySayi('Boyahanede', boyaMtKgMetin(g.boyahanede_mt, g.boyahanede_kg, km), byEksi(g.boyahanede_mt, g.boyahanede_kg, km) ? '#B54708' : '')}</span>
+                ${g.ilk_teslim || kapanis ? `<span class="soluk">${g.ilk_teslim ? 'ilk teslim ' + boyaTarihYaz(g.ilk_teslim) : ''}${g.ilk_teslim && kapanis ? ' · ' : ''}${esc(kapanis)}</span>` : ''}
+            </button>
+            ${boyaGrupRenkleri(g.id).map(i => byIsSatirHtml(i, x)).join('')}
+            ${acik ? byGrupAyrintiHtml(g) : ''}</div>`;
+    }
+    function byIsSatirHtml(i, x) {
+        const km = i.tur === 'KUMAS', d = BOYA_DURUM[i.durum] || [i.durum];
+        const gec = i.durum === 'ACIK' && i.termin_istenen && String(i.termin_istenen).slice(0, 10) < boyaBugun();
+        const vurgu = !!(x && x.eslesen.has(String(i.id)) && D.st.ara.trim());
+        return `<div style="border-top:1px solid var(--cizgi);padding:8px 12px 8px 22px;font-size:12px;${vurgu ? 'background:#FEF4E6;' : ''}${i.durum === 'IPTAL' ? 'opacity:.5;' : ''}">
+            <div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span><b>${esc(i.no)}</b> · <b>${esc(i.renk_ad)}</b>${i.renk_kod ? ' <span class="soluk">' + esc(i.renk_kod) + '</span>' : ''}${i.renk_kart ? ' <span class="soluk">kart ' + esc(i.renk_kart) + '</span>' : ''}</span>${byHap(i.durum, d[0])}</div>
+            <div style="display:flex;flex-wrap:wrap;gap:2px 12px">${bySayi('plan', boyaMtKgMetin(i.plan_mt, i.plan_kg, km))}${bySayi('gelen', boyaMtKgMetin(i.net_gelen_mt, i.net_gelen_kg, km))}
+                <span style="color:${gec ? '#B42318' : 'inherit'};font-weight:${gec ? 700 : 400}"><span class="soluk">termin</span> ${boyaTarihYaz(i.termin_istenen)}${gec ? ' ⚠' : ''}${i.termin_soz ? ' · söz ' + boyaTarihYaz(i.termin_soz) : ''}</span></div>
+            <div class="soluk">${esc(i.bag_ozet || 'Simteks stok')}${i.talimat_no ? ' · ' + esc(i.talimat_no) : ''}</div></div>`;
+    }
+    /* Eski kip (SQL 29 yok): iş satırları; dokununca iş sayıları + hareketleri */
+    function byIsHtml(i) {
+        const anahtar = 'BI|' + i.id, acik = D.st.acik === anahtar, km = i.tur === 'KUMAS';
+        let ayrinti = '';
+        if (acik) {
+            const k = String(i.id), h = byHareketIste(k, () => boyaHareketleriOku(i.id));
+            const x = h ? boyaIsSayilari(h.satirlar, i) : i;
+            const kutular = [['Giden', 'giden'], ['İade', 'iade'], ['Gelen', 'gelen'], ['Tamir', 'tamir'], ['2. kalite', 'k2'], ['Boyahanede', 'boyahanede']]
+                .map(([ad, a]) => byKutu(ad, boyaMtKgMetin(x[a + '_mt'], x[a + '_kg'], km)));
+            ayrinti = `<div style="padding:0 12px 10px"><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">${kutular.join('')}</div>${byDefterBolumu(i, h, k, false)}</div>`;
+        }
+        return `<div style="border-top:1px solid var(--cizgi)"><button style="display:block;width:100%;text-align:left" data-is="st-ac" data-d="${anahtar}">
+            <div style="padding:8px 12px 0;font-size:12px"><b>${esc(i.firma_ad)}</b> · ${esc(i.malzeme_ad || i.malzeme_kod)} <span class="soluk">${esc(i.malzeme_kod)}</span>
+                <span style="display:flex;flex-wrap:wrap;gap:2px 12px">${bySayi('Giden', boyaMtKgMetin(i.net_giden_mt, i.net_giden_kg, km))}${bySayi('Boyahanede', boyaMtKgMetin(i.boyahanede_mt, i.boyahanede_kg, km), byEksi(i.boyahanede_mt, i.boyahanede_kg, km) ? '#B54708' : '')}</span></div>
+            ${byIsSatirHtml(i, null)}</button>${ayrinti}</div>`;
+    }
+    const byKutu = (ad, deger, renk) => `<div style="border:1px solid var(--cizgi);border-radius:10px;padding:6px 8px"><div class="soluk" style="font-size:10px">${esc(ad)}</div>
+        <div style="font-size:12px;font-weight:700${renk ? ';color:' + renk : ''}">${esc(deger)}</div></div>`;
+    /* Hareketler yoksa / eskiyse okunur (boyahane okuyucusu 60 sn önbellekli); okunamazsa yenilenene kadar tekrar denenmez */
+    function byHareketIste(anahtar, oku) {
+        const h = _boya.hareketler.get(anahtar);
+        if ((!h || Date.now() - h.zaman >= 60000) && !D.dk.byHar[anahtar]) {
+            D.dk.byHar[anahtar] = 'okunuyor';
+            setTimeout(() => oku().catch(() => {}).finally(() => {
+                const y = _boya.hareketler.get(anahtar);
+                D.dk.byHar[anahtar] = y && Date.now() - y.zaman < 60000 ? '' : 'hata';
+                stokGovdeTazele();
+            }), 0);
+        }
+        return h || null;
+    }
+    /* Kapalı kumaş grubunun planı. Okuma başarısızken de boyaPlanYukle true döner (sbKdGetMany hatayı yutar) → "okundu mu"
+       önbellekten bakılır; okunamadıysa kendiliğinden yeniden istenmez (17.12.2026: sonsuz istek döngüsü) */
+    function byPlanIste(sid) {
+        const anahtar = 'p' + sid;
+        if (D.dk.byHar[anahtar]) return;
+        D.dk.byHar[anahtar] = 'okunuyor';
+        boyaPlanYukle([sid]).then(yeni => {
+            const okundu = _kdCache['KD_URUN_AGACI_' + sid] !== undefined;
+            D.dk.byHar[anahtar] = okundu ? '' : 'hata';
+            if (yeni || !okundu) stokGovdeTazele();
+        });
+    }
+    function byGrupAyrintiHtml(g) {
+        const anahtar = 'g' + g.id;
+        byHareketIste(anahtar, () => boyaGrupHareketleriOku(g.id));
+        if (g.durum === 'KAPALI' && g.tur === 'KUMAS') byPlanIste(g.siparis_id);
+        const m = boyaGrupAyrintiModeli(g);
+        const kutular = m.kutular.map(k => byKutu(k.ad + (k.eksi ? ' (eksi)' : ''), boyaMtKgMetin(k.mt, k.kg, m.km), k.uyari ? '#B54708' : ''));
+        if (m.kapali) kutular.push(byKutu(m.kapali.ad, m.kapali.deger));
+        const renkler = m.renkSatirlari.map(({ is: i, r, enMetni, durum }) => `<div style="border-top:1px solid var(--cizgi);padding:5px 0;font-size:12px${i.durum === 'IPTAL' ? ';opacity:.5' : ''}">
+            <b>${esc(i.no)}</b> · ${esc(i.renk_ad)} <span class="soluk">${esc(durum[0])}</span>
+            <div style="display:flex;flex-wrap:wrap;gap:2px 12px">${bySayi('plan', boyaMtKgMetin(i.plan_mt, i.plan_kg, m.km))}${bySayi('gelen (net)', boyaMtKgMetin(r.net_gelen_mt, r.net_gelen_kg, m.km))}${bySayi('tamir', boyaMtKgMetin(r.tamir_mt, r.tamir_kg, m.km))}</div>
+            ${m.km ? `<div class="soluk">En (cm): ham → istenen → gelen · ${esc(enMetni)}</div>` : ''}</div>`).join('');
+        return `<div style="padding:4px 12px 12px;display:flex;flex-direction:column;gap:8px">
+            <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">${kutular.join('')}</div>
+            ${m.plan ? `<div class="soluk">📐 ${esc(m.plan)}</div>` : ''}
+            ${D.dk.byHar['p' + g.siparis_id] === 'hata' ? '<div class="soluk" style="color:#B42318">Kumaş planı okunamadı — yenile ile tekrar deneyin.</div>' : ''}
+            <div>${m.bilgi.map(([a, d]) => bilgiSatiri(a, d)).join('')}</div>
+            <div>${renkler}</div>
+            ${byDefterBolumu(g, m.h, anahtar, true)}</div>`;
+    }
+    function byDefterBolumu(i, h, anahtar, gruplu) {
+        if (!h) return `<div class="soluk" style="padding-top:6px">${D.dk.byHar[anahtar] === 'hata' ? 'Hareketler okunamadı — yenile ile tekrar deneyin.' : 'Hareketler okunuyor…'}</div>`;
+        const km = i.tur === 'KUMAS';
+        const l = boyaDefterSirala(h.satirlar);
+        if (!l.length) return '<div class="soluk" style="padding-top:6px">Henüz hareket yok.</div>';
+        const hedefKolonu = gruplu && boyaHedefKolonuVar(i, h.satirlar);      /* masaüstünde sütun görünmüyorsa burada da yok */
+        return `<div>${l.map(r => {
+            const x = boyaDefterSatirModeli(r, km);
+            const hedef = hedefKolonu ? boyaHedefHucre(r).metin : '';
+            const depo = gruplu ? boyaDepoBagMetni(r) : '';
+            const en = r.mamul_en != null ? 'en ' + boyaFmt(r.mamul_en) : '';
+            const ust = [x.topOzet ? (x.toplar ? '' : x.topOzet + ' top') : '', en, r.parti_no ? 'parti ' + r.parti_no : ''].filter(Boolean).join(' · ');
+            return `<div style="border-top:1px solid var(--cizgi);padding:7px 0;font-size:12px${x.iptal ? ';opacity:.55;text-decoration:line-through' : ''}">
+                <div style="display:flex;justify-content:space-between;gap:8px"><span><b>${boyaTarihYaz(r.tarih)}</b> · ${x.t.ikon} ${esc(x.t.ad)}${gruplu && x.renk !== '—' ? ' · ' + esc(x.renk) : ''}</span>
+                    <span style="white-space:nowrap;font-weight:700">${x.mt !== '' ? esc(x.mt) + ' m · ' : ''}${esc(x.kg)} kg</span></div>
+                ${ust ? `<div class="soluk">${esc(ust)}</div>` : ''}
+                ${x.toplar ? `<details><summary class="soluk">${esc(x.topOzet)}</summary>${x.toplar.map(t => `<div class="soluk">${esc(t.metin)}${t.k2 ? ' · <b style="color:#B54708">2. kalite</b>' : ''}${t.parti ? ' · ' + esc(t.parti) : ''}</div>`).join('')}</details>` : ''}
+                ${hedef ? (hedef.startsWith('—') ? `<div class="soluk">Hedef / kaynak: ${esc(hedef)}</div>` : `<div>${esc(hedef)}</div>`) : ''}
+                ${depo ? `<div class="soluk">${esc(depo)}</div>` : ''}
+                ${x.not.length ? `<div class="soluk">${esc(x.not.join(' · '))}</div>` : ''}
+                ${x.iptal ? `<div style="color:#B42318">${esc(x.iptalNot)}</div>` : ''}
+                <div class="soluk">${esc(r.olusturan_ad || r.olusturan || '')} · ${boyaZamanYaz(r.olusturma)}</div></div>`;
+        }).join('')}</div>`;
+    }
+
+    /* Arka planda gelen defter ayrıntısı (SF numarası, tamir partisi, Genel kipi): yalnız Boyahane açıkken yeniden çizilir */
+    window.erpBoyaCizKanca = () => { if (BY_EKRANLAR.includes(D.ekran)) stokGovdeTazele(); };
+
     /* Henüz yapılmamış ekran: başlık + bilgi (eski mobile geçiş yok) */
     function hazirlaniyorCiz() {
         return `<div class="bant"><div class="bant-ust" style="gap:6px"><button class="geri" data-is="geri" aria-label="Geri">${svg(I.geri, 22, 2.2)}</button>
@@ -2209,9 +2369,11 @@
         const ic = k.querySelector('.icerik');
         const once = k.dataset.ekran;
         if (ic && once) _kaydirma[once] = ic.scrollTop;
+        const an = ekranAnahtari();
+        if (an !== once) { D.dk.hata = {}; D.dk.byHar = {}; }   /* ekrana yeniden giriş: hata almış okuma bir kez daha denenir */
         let govde;
         if (D.ekran) govde = STOK_EKRANLAR.includes(D.ekran) ? stokEkranCiz() : DOKUMA_EKRANLAR.includes(D.ekran) ? dokumaEkranCiz()
-            : KONF_EKRANLAR.includes(D.ekran) ? konfEkranCiz() : PLAN_EKRANLAR.includes(D.ekran) ? planEkranCiz() : EK5_EKRANLAR.includes(D.ekran) ? ek5EkranCiz() : YON_EKRANLAR.includes(D.ekran) ? yonEkranCiz() : hazirlaniyorCiz();
+            : KONF_EKRANLAR.includes(D.ekran) ? konfEkranCiz() : PLAN_EKRANLAR.includes(D.ekran) ? planEkranCiz() : EK5_EKRANLAR.includes(D.ekran) ? ek5EkranCiz() : BY_EKRANLAR.includes(D.ekran) ? byEkranCiz() : YON_EKRANLAR.includes(D.ekran) ? yonEkranCiz() : hazirlaniyorCiz();
         else if (D.tab === 'ana') govde = anaCiz();
         else if (D.tab === 'siparis') govde = D.detay ? detayCiz() : listeCiz();
         else if (D.tab === 'uyari') govde = uyariCiz();
@@ -2220,7 +2382,6 @@
         const odakId = document.activeElement && ['ym-arama', 'ym-st-ara'].includes(document.activeElement.id) ? document.activeElement.id : null;
         const secim = odakId ? document.activeElement.selectionStart : null;
         k.innerHTML = `<div class="icerik"><div class="sarici">${govde}</div></div>${altMenu()}${profilPencere()}`;
-        const an = ekranAnahtari();
         k.dataset.ekran = an;
         const yeniIc = k.querySelector('.icerik');
         if (yeniIc) yeniIc.scrollTop = _kaydirma[an] || 0;
@@ -2302,11 +2463,11 @@
                 const i = d.indexOf('=');
                 const alan = d.slice(0, i);
                 D.st[alan] = d.slice(i + 1); D.st.limit = LISTE_ADIM; D.st.acik = null;
-                if (alan === 'kpYer' || alan === 'kpPlanli') D.dk.kpOku = false;
+                if (alan === 'kpYer' || alan === 'kpPlanli') { D.dk.kpOku = false; delete D.dk.hata.kpOku; }
                 if (alan === 'syTip' && _sayimTip !== D.st.syTip) stokSayimTipDegistir(D.st.syTip);   /* süren sayım duraklar, o tipin oturumu yüklenir (ana programdaki gibi) */   /* planlama listesi süzgece göre yeniden kurulur */
                 break;
             }
-            case 'dk-sip': D.st.sid = d; D.st.ara = ''; D.st.acik = null; break;
+            case 'dk-sip': D.st.sid = d; D.st.ara = ''; D.st.acik = null; delete D.dk.hata.formOku; break;
             case 'rp-ayar': rpAyar(d); break;
             case 'gi-gun': {   /* gün kaydır / bugün */
                 const yon = parseInt(d, 10) || 0;
@@ -2346,6 +2507,7 @@
                 break;
             }
             case 'st-yenile':
+                D.dk.hata = {};
                 if (D.ekran === 'DOKUMA_TAKIP') { if (D.st.gorunum === 'HAREKET') { D.dk.hareket = false; dkHareketYukle(true); } else { D.dk.form = null; ciz(); } }
                 else if (D.ekran === 'TEZGAH_PLANLAMA') { D.dk.tp = false; dkTpYukle(true); }
                 else if (D.ekran === 'DOKUMA_FASON_TAKIP') { D.dk.fs = false; dkFsYukle(true); }
@@ -2357,6 +2519,7 @@
                 else if (D.ekran === 'RAPORLAR') { D.dk.rp = false; rpYukle(true); }
                 else if (D.ekran === 'NUMUNE') { D.dk.nm = false; D.dk.nmTam = {}; nmYukle(true); }
                 else if (D.ekran === 'URUN_AGACI' || D.ekran === 'TEKNIK_FOY') { D.dk.uaOku = false; uaYukle(); }
+                else if (D.ekran === 'BOYA_TAKIP') { D.dk.by = false; byYukle(true); }
                 else if (D.ekran === 'GUNLUK_ISLEMLER') { D.dk.gi = false; giYukle(true); }
                 else if (D.ekran === 'KULLANICI_YONETIMI') { D.dk.kyOku = false; kyYukle(); }
                 else if (D.ekran === 'DIAGNOSTICS') { D.dk.tn = false; tnYukle(); }
@@ -2393,6 +2556,9 @@
                 if (D.fis.liste) D.fis.liste = null;
                 D.hazir.sip = siparisler().length > 0; D.surum++;
                 await adim('sayılar', 'Kalem sayıları hesaplanıyor…', () => raporVeriYukle(!!zorla));
+                /* siparişler gelince başlayan sevk / üretim ön okuması (39) yukarıdakiyle paralel sürer; sayılar eski hesapla
+                   görünmesin diye bitmesi beklenir (en çok 300 ms daha — sürüyorsa ekran sonradan yenilenir) */
+                await adim('ön okuma', 'Kalem sayıları hesaplanıyor…', () => erpYapiOnOkumaBekle(300));
                 D.hazir.sayi = true; D.surum++;
                 await adim('uyarı', 'Uyarılar hesaplanıyor…', async () => { await erpUyariVeriTazele(!!zorla); erpUyarilariHesapla(); });
                 D.hazir.uyari = true;
@@ -2410,7 +2576,9 @@
        Motor değişen satırları önbelleğe işler, sonra 00 erpRefreshCurrentScreen'i çağırır → yeni mobilde buraya gelir.
        Masaüstünün dallarıyla aynı kural: yazarken bekler (00 erpIsUserEditingUi, arama kutusu bekletmez), Dokuma Depo /
        Tezgah Planlama yalnız ilgili değişiklikte okur (04 erpLiveEkranIlgiliMi), sayım oturumu sürerken sayım çizilmez.
-       Kendi önbelleği olan ekranın okuyucusu sessizce yeniden çalışır (eski görüntü yerinde kalır, yükleniyor yazmaz). */
+       Kendi önbelleği olan ekranın okuyucusu sessizce yeniden çalışır (eski görüntü yerinde kalır, yükleniyor yazmaz).
+       BOYA_TAKIP listede BİLEREK yok (E5): masaüstü gibi (50 boyaCanliYenile) canlı tazelemede okumaz, yalnız yeniden çizer;
+       tazelik byEkranCiz'in 60 sn kuralından, hemen okumak Yenile düğmesinden. */
     const YM_CANLI_OKU = {
         PLANLAMA: () => plYukle(false), SEVKIYAT: () => YM_CANLI_OKU.MUHASEBE_FIS(), YAPILACAKLAR: () => ydYukle(false),
         RAPORLAR: () => rpYukle(false), KONFEKSIYON_PLANLAMA: () => kpYukle(), NUMUNE: () => nmYukle(false),
@@ -2520,18 +2688,16 @@
 
     /* ── YAZMA KAPISI (22.10.2026; eski mobildeki kapının aynı kuralları — assets/mobil/mobil-app.js mobilSaltOkunurKapisiKur) ──
        Mobil SALT OKUNUR. Engel ekranda değil burada: her ekran, düğme ve arka plan işi bu bağlantıdan geçer. İzinli olanlar:
-       • stok sayımı — Stok sayım ekranındayken sayımın kendi fark hareketi ([SAYIM] notu, GİRİŞ/ÇIKIŞ, tablonun sayım kaynağı),
-         ve sayım raporunun yazma kapısı erp_sayim_yaz (rapor siparis_akis’e doğrudan yazılmaz — 20.11 M3 kalıcı)
+       • stok sayımı — Stok sayım ekranındayken yalnız sayım kapıları: erp_stok_hareket_yaz / erp_iplik_yaz (fark hareketi), erp_sayim_yaz (rapor);
+         hiçbir tabloya doğrudan yazılmaz (18.12.2026 depo kalıcı)
        • siparişe fotoğraf — SIPARIS_FOTO_EKLE yetkisi + çekirdekteki yazıcı o an çalışıyor + yalnız fotoğraf / geçmiş alanları
-       • stok kartı fotoğrafı — KART_FOTO_EKLE yetkisi + yazıcı çalışıyor + yalnız fotoğraf / geçmiş alanları
+       • stok kartı fotoğrafı — KART_FOTO_EKLE yetkisi + yazıcı çalışırken yalnız kart kapısı (erp_kart_yaz, ekran FOTO); tabloya doğrudan yazılmaz (18.12.2026)
        • ürün ağacı — yönetici + Ürün ağacı / Teknik föy ekranı: KD_URUN_AGACI kabı, siparişin üretim yeri, değişiklik izi (kaynak URUN_AGACI)
        • okuma ve oturum RPC'leri (fiyatlar da: sunucu yalnız yetkiliye verir), yapı geçişi izleme bildirimleri
        Silme, sipariş / kart bilgisi, depo, üretim girişi hiçbir yoldan geçmez. */
     const YK_OKUMA_RPC = /^(erp_login|erp_logout|erp_session_[a-z_]+|erp_admin_users_list|erp_oturum_gunluk_oku|erp_islem_izi_oku|erp_fiyat_(durum|oku|gecmis|yetkililer)|erp_fason_fiyat_(durum|oku|gecmis|yetkililer)|erp_fason_hesap_oku)$/;
     const YK_IZLEME_RPC = /^erp_yapi_(cihaz_bildir|fark_yaz)$/;
-    const YK_SAYIM_KAYNAK = { kumas_stok: ['DEPO_HAREKET_MAMUL_DEPO', 'DEPO_HAREKET_KUMAS'] };   /* iplik sayımı yalnız erp_iplik_yaz (M8 kalıcı, 20.11.2026) */
     const YK_FOTO_ALAN = ['siparis_fotograflar', 'islem_gecmisi', 'updated_by', 'updated_at'];
-    const YK_KART_FOTO_ALAN = ['fotograf', 'fotograf_url', 'islem_gecmisi', 'updated_by', 'updated_at'];
     const ykYetki = (kod) => typeof erpUserCan === 'function' && erpUserCan(kod);
     const ykFotoAcik = () => window.__erpSiparisFotoYazma === true && ykYetki('SIPARIS_FOTO_EKLE');
     const ykKartFotoAcik = () => window.__erpKartFotoYazma === true && ykYetki('KART_FOTO_EKLE');
@@ -2540,13 +2706,8 @@
     function ykIzinliMi(tablo, yontem, p) {
         const satirlar = Array.isArray(p) ? p : [p];
         const nesne = satirlar.length > 0 && satirlar.every(r => r && typeof r === 'object');
-        if (D.ekran === 'STOK_SAYIM' && (yontem === 'insert' || yontem === 'upsert') && nesne) {
-            if (YK_SAYIM_KAYNAK[tablo] && satirlar.every(r => String(r.notlar || '').startsWith('[SAYIM]') && (r.islem_turu === 'GİRİŞ' || r.islem_turu === 'ÇIKIŞ')
-                && YK_SAYIM_KAYNAK[tablo].includes(r.kaynak_birim))) return true;
-        }
         const al = ykAlanlar(p);
         if (tablo === 'siparisler' && yontem === 'update' && al && ykFotoAcik() && al.includes('siparis_fotograflar') && al.every(a => YK_FOTO_ALAN.includes(a))) return true;
-        if (tablo === 'kumas_kutuphanesi' && yontem === 'update' && al && ykKartFotoAcik() && al.includes('fotograf_url') && al.every(a => YK_KART_FOTO_ALAN.includes(a))) return true;
         if (ykUaAcik() && nesne) {
             if (tablo === 'siparis_akis' && yontem === 'update' && al && p.kalem_ad === 'KD_URUN_AGACI' && al.every(a => ['notlar', 'kalem_ad', 'miktar'].includes(a))) return true;
             if (tablo === 'siparis_akis' && yontem === 'insert' && satirlar.every(r => r.islem === 'KD_URUN_AGACI' && r.kalem_ad === 'KD_URUN_AGACI')) return true;
@@ -2590,7 +2751,7 @@
             /* M9b (31.10.2026): kart düzenleme kilidi yalnız SORULUR ('bak' — fotoğraftan önce, yalnız okur); fotoğraf kapısı yalnız fotoğraf
                eklerken (kartFotografKaydet bayrağı) ve yalnız FOTO ekranı */
             || (String(ad) === 'erp_kart_kilit' && rest[0] && rest[0].p_istek && rest[0].p_istek.islem === 'bak')
-            || (String(ad) === 'erp_kart_yaz' && window.__erpKartFotoYazma === true && rest[0] && rest[0].p_istek && rest[0].p_istek.ekran === 'FOTO')
+            || (String(ad) === 'erp_kart_yaz' && ykKartFotoAcik() && rest[0] && rest[0].p_istek && rest[0].p_istek.ekran === 'FOTO')
             ? asilRpc(ad, ...rest) : ykEngel('rpc ' + ad));
         if (client.storage && client.storage.from) {
             const asilDepo = client.storage.from.bind(client.storage);

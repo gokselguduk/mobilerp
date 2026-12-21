@@ -848,7 +848,7 @@ function muhasebeFisKalemFromPayload(p, depoGrup) {
 
     if (grup === 'KUMAS') {
         const varyantKart = typeof kumasStokListeVaryantKartBul === 'function'
-            ? kumasStokListeVaryantKartBul(kod)
+            ? kumasStokListeVaryantKartBul(kod, p?.renk || p?.kumas_rengi)
             : kart;
         const anaKod = typeof kumasAnaKodBul === 'function' ? kumasAnaKodBul(kod) : kod;
         const anaKart = typeof kumasAnaKayitBul === 'function' ? kumasAnaKayitBul(anaKod) : null;
@@ -905,8 +905,8 @@ function muhasebeFisKalemFromPayload(p, depoGrup) {
         const anaGrup = typeof kumasStokListeAnaGrup === 'function'
             ? kumasStokListeAnaGrup({ stok_kodu: kod, ana_grup: bazKart?.ana_grup || kart?.ana_grup, urun_grubu: bazKart?.urun_grubu || kart?.urun_grubu })
             : String(bazKart?.ana_grup || kart?.ana_grup || '').trim();
-        /* Genel Depo'dan Boyahane teslimi (E2, siparişsiz satır): fişte "Boyahaneye teslim · <kumaş>" */
-        if (muhasebeFisBoyaSatiriMi(p)) urunAdi = 'Boyahaneye teslim · ' + (urunAdi || kumasCinsi || kod || '—');
+        /* Genel Depo'dan Boyahane teslimi (E2, siparişsiz satır): fişte "Boyahaneye teslim · <kumaş>"; E3c: Genel Depo'dan tamir ([BOYA_TAMIR]) "Tamire · <kumaş>" */
+        if (muhasebeFisBoyaSatiriMi(p)) urunAdi = (/\[BOYA_TAMIR\]/i.test(String(p?.notlar || '')) ? 'Tamire · ' : 'Boyahaneye teslim · ') + (urunAdi || kumasCinsi || kod || '—');
         return {
             depo_grup: 'KUMAS',
             siparis_no: siparisNo,
@@ -1048,7 +1048,8 @@ function muhasebeFisHareketGruplarOlustur(kayitlar, depoGrup) {
                 /* Dokuma Depo defter satırının iç izi ("[DOKUMA_DEPO_SEVK][DD_V2] KD:… · saat · kişi") fiş notu değildir */
                 if (muhasebeFisDokumaDepoSatiriMi({ notlar: raw }) || muhasebeFisBoyaSatiriMi({ notlar: raw })) {
                     /* Boyahane teslimi (E2) de aynı iz yazısını taşır ("KD:boya<hareket> · saat · kişi"; Genel Depo satırında [DD_V2] yok) */
-                    t = t.replace(/\[DOKUMA_DEPO_SEVK\]|\[DD_V2\]|\[BOYA_IADE\]/gi, '').replace(/KD:\S+\s*·[^\[\n]*/g, '').trim();
+                    /* ':' taşıyan etiketleri (BOYA_GRUP / HAREKET / IS, PARTI, SEVK_YER) depoNotlarStripMeta siler; taşımayanlar burada */
+                    t = t.replace(/\[DOKUMA_DEPO_SEVK\]|\[DD_V2\]|\[DD_BOYALI\]|\[BOYA_IADE\]|\[BOYA_TAMIR\]|\[K2\]/gi, '').replace(/KD:\S+\s*·[^\[\n]*/g, '').trim();
                 }
                 return t;
             };

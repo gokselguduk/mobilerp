@@ -1491,11 +1491,7 @@ async function sayimHareketleriYaz(table, payloads, onIlerleme) {
     const inserted = [];
     let done = 0;
     for (const chunk of chunks) {
-        let insertPayload = chunk.map(x => ({ ...x }));
-        /* M5b karşılaştırma: sayım düzeltmesi kapıya deneme (yalnız kumaş / mamül deposu, anahtar 'depo' KARSILASTIR; yazım değişmez) */
-        if (table === 'kumas_stok') { try { if (typeof yapiDepoDeneBekle === 'function') await yapiDepoDeneBekle('STOK_SAYIM', insertPayload); } catch (e) {} }
-        const triedCols = new Set();
-        let ok = false;
+        const insertPayload = chunk.map(x => ({ ...x }));
         /* M8 (kalıcı): iplik sayım hareketleri YALNIZ iplik kapısından (parça tek işlemde; kişi oturumdan) */
         if (table === 'iplik_stok') {
             const k = await yapiIplikYaz('STOK_SAYIM', yapiIplikEkle(insertPayload));
@@ -1503,49 +1499,15 @@ async function sayimHareketleriYaz(table, payloads, onIlerleme) {
                 const { data: geri } = await sb.from(table).select('id,stok_kodu,created_at,notlar').in('id', k.idler);
                 inserted.push(...(geri || []));
                 sayimCacheHareketEkle(table, chunk, geri || []);
-                ok = true;
             } else throw new Error(k.iptal ? 'Sayım hareketleri yazılmadı (vazgeçildi)' : k.hata);
-        }
-        /* M5 (anahtar depo YENI): kumaş / mamül sayım düzeltmesi kapıdan (parça tek işlemde) */
-        if (table === 'kumas_stok' && (typeof yapiDepoYeniMi === 'function' && yapiDepoYeniMi())) {
+        } else {
+            /* M5 (kalıcı): kumaş / mamül sayım düzeltmesi YALNIZ depo kapısından (parça tek işlemde). Sonraki parça hata verirse
+               yazılanlar bakiyede görünsün — tekrar denemede farkları yeniden hesaplanır, aynı düzeltme ikinci kez yazılmaz. */
             const k = await yapiDepoEkle('STOK_SAYIM', insertPayload);
             if (k.error) throw new Error(k.error.message);
             inserted.push(...(k.data || []));
             sayimCacheHareketEkle(table, chunk, k.data || []);
-            ok = true;
         }
-        for (let deneme = 0; deneme < 12 && !ok; deneme++) {
-            /* Geri okunan kolonlar iki tabloda da bulunmalı: iplik_stok'ta miktar_mt yok ve
-               istendiğinde kayıt tümden reddediliyordu (column iplik_stok.miktar_mt does not exist). */
-            const q = sb.from(table).insert(insertPayload).select('id,stok_kodu,created_at,notlar');
-            let ins;
-            try {
-                ins = typeof erpWithTimeout === 'function'
-                    ? await erpWithTimeout(q, 'sayim-kayit', 22000)
-                    : await q;
-            } catch (e) {
-                throw e;
-            }
-            if (!ins.error) {
-                inserted.push(...(ins.data || []));
-                /* Sonraki parça hata verirse yazılanlar bakiyede görünsün — tekrar denemede
-                   farkları yeniden hesaplanır ve aynı düzeltme ikinci kez yazılmaz. */
-                sayimCacheHareketEkle(table, chunk, ins.data || []);
-                ok = true;
-                break;
-            }
-            const msg = String(ins.error?.message || '');
-            const m = msg.match(/Could not find the '([^']+)' column/i);
-            const missingCol = m?.[1];
-            if (!missingCol || triedCols.has(missingCol)) throw ins.error;
-            triedCols.add(missingCol);
-            insertPayload = insertPayload.map(row => {
-                const r = { ...row };
-                delete r[missingCol];
-                return r;
-            });
-        }
-        if (!ok) throw new Error('Sayım hareketleri yazılamadı');
         done += chunk.length;
         if (typeof onIlerleme === 'function') onIlerleme(done, payloads.length);
     }

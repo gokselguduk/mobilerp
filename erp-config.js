@@ -8,8 +8,8 @@
  * Asıl güvenlik için erp_auth.sql + RLS + ağ kısıtlaması birlikte kullanılmalıdır.
  */
 window.__ERP_SUPABASE = {
-    url: 'https://xzpmxdeteovwuqhjtasq.supabase.co',
-    anonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh6cG14ZGV0ZW92d3VxaGp0YXNxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzA4MDE4ODMsImV4cCI6MjA4NjM3Nzg4M30.uITwza3xOP_6sWKij3IQGHHL3nKMN0l5Ree1StfQvH4',
+    url: 'https://xmrdoxypncgrqxuvpgxu.supabase.co',
+    anonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InhtcmRveHlwbmNncnF4dXZwZ3h1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc4MzM0OTksImV4cCI6MjExMzQwOTQ5OX0.Odst7TsfXWfRL4GaDa90BcMIAnMSYJMsMBCAhGuKXMM',
     // Sadece lokal geliştirme için true yapın (yalnız localhost'ta login bypass açılır).
     allowLocalBypass: false,
     /** Konfeksiyon menüsü: 'simteks' | 'fason' | 'both' (both iken yan menüde profil seçici) */

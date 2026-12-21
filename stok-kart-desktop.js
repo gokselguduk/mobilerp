@@ -1158,7 +1158,7 @@
         if (!eksik.length || typeof sb === 'undefined' || !sb) return;
         const idler = [...new Set(eksik.map(r => String(r.id)))];
         const oku = async (cols) => {
-            const q = sb.from('kumas_kutuphanesi').select(cols).in('id', idler);
+            const q = sb.from('v_kumas_kutuphanesi').select(cols).in('id', idler);
             const res = typeof erpWithTimeout === 'function' ? await erpWithTimeout(q, 'kart-foto', 16000) : await q;
             if (res?.error) throw res.error;
             return res?.data || [];
@@ -1764,6 +1764,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         if (String(v.boya_not || '').trim()) return true;
         return false;
     }
+    window.kumasVaryantFormDoluMu = kumasVaryantFormDoluMu;
 
     function kumasVaryantAtkiDensify(v) {
         const src = v && typeof v === 'object' ? v : {};
@@ -2134,36 +2135,17 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         kumasVaryantTabloYenile(yeni, mevcut);
         kumasVaryantKolonunaGit(yeni);
         if (typeof erpToast === 'function') erpToast(`Boyalı varyant: ${kumasVaryantKodOnizle(yeni)}`, 'success', 2500);
+        return yeni;
     };
 
-    /** Varyantı formdan ve (kayıtlıysa) veritabanından kaldırır */
+    /** Varyantı formdan kaldırır (kart kaydedilince geçerli olur) */
     window.kumasVaryantKartSil = async function (vNo) {
         const v = Math.max(1, parseInt(vNo, 10) || 1);
         const anaKod = kumasFormAnaKodOku();
         const varKod = anaKod ? kumasVaryantStokKodu(anaKod, v) : '';
-        const dbKayit = varKod ? kumasAileKayitlariTopla(anaKod).find(x => {
-            const k = String(x.desen_kodu || x.stok_kodu || '').trim().toUpperCase();
-            return k === varKod || kumasVaryantNoBul(k) === v;
-        }) : null;
-        const soru = dbKayit
-            ? `${varKod} varyantı silinecek. Bu koda ait stok hareketleri kartsız kalır. Devam edilsin mi?`
-            : `${varKod || 'V' + v} varyant satırı formdan kaldırılacak. Devam edilsin mi?`;
+        /* Varyant ayrı kart satırı değildir (D-07): yalnız formdan boşaltılır; kullanılan varyantı kaydederken kart kapısı reddeder */
+        const soru = `${varKod || 'V' + v} varyant satırı formdan kaldırılacak. Devam edilsin mi?`;
         if (!confirm(soru)) return;
-
-        if (dbKayit?.id && typeof sb !== 'undefined' && sb) {
-            try {
-                const { error } = await sb.from('kumas_kutuphanesi').delete().eq('id', dbKayit.id);
-                if (error) {
-                    if (typeof erpToast === 'function') erpToast('Varyant silinemedi: ' + error.message, 'error', 5000);
-                    return;
-                }
-                dataCache.kumas_kutuphanesi = (dataCache.kumas_kutuphanesi || []).filter(x => x.id !== dbKayit.id);
-                if (typeof stockCards !== 'undefined') stockCards = dataCache.kumas_kutuphanesi;
-            } catch (e) {
-                if (typeof erpToast === 'function') erpToast('Varyant silinemedi: ' + (e.message || e), 'error', 5000);
-                return;
-            }
-        }
 
         const mevcut = kumasVaryantFormVerisiOku();
         mevcut[v - 1] = kumasVaryantBosHucre();
@@ -2468,9 +2450,9 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
     }
     window.kumasKartListeVaryantAltPanelHtml = kumasKartListeVaryantAltPanelHtml;
 
-    async function kumasKartListeyeVaryantEkle(idx) {
+    async function kumasKartListeyeVaryantEkle(idx, kayit) {
         const listeden = (typeof currentData !== 'undefined' && currentData) ? currentData[idx] : null;
-        const i = listeden || (window._stokKartTumuCurrentData || [])[idx];
+        const i = kayit || listeden || (window._stokKartTumuCurrentData || [])[idx];
         if (!i) {
             if (typeof erpToast === 'function') erpToast('Kart bulunamadı.', 'error');
             return;
@@ -2517,6 +2499,35 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         }, 80);
     }
     window.kumasKartListeyeVaryantEkle = kumasKartListeyeVaryantEkle;
+
+    /** Stok kodundan "yeni boyalı varyant" (Boyahane "Kartta varyant aç →"): kumaş kartı ekranına geçer, bugünkü varyant ekleme yolunu çağırır
+     *  (kilit ve kayıt oradaki gibi). `onDeger` = { renk, renk_kodu } yeni varyantın boş kutularına yazılır (07 renderInputs). */
+    async function kumasKartKodaVaryantEkle(anaKod, onDeger) {
+        const ana = kumasAnaKodBul(anaKod);
+        const rec = kumasAnaKayitBul(ana);
+        window._kumasVaryantEkleOnDeger = null;
+        if (!rec) {
+            if (typeof erpToast === 'function') erpToast(`${ana || anaKod} kartı bulunamadı.`, 'error', 5000);
+            return false;
+        }
+        if (typeof setAppMode === 'function') await setAppMode('KUMAS_KART_GIRIS');
+        if (typeof appMode !== 'undefined' && appMode !== 'KUMAS_KART_GIRIS') return false;   // yetki yönlendirmesi
+        /* ekranın kendi (boş) form çizimi bitmeden bekleyen varyant bayrağı konursa o çizim bayrağı yer → çizim sayacı (07) sıfırlanana kadar beklenir (en çok ~2 sn) */
+        for (let i = 0; i < 100 && window._kumasKartCizimBekleyen > 0; i++) await new Promise(r => setTimeout(r, 20));
+        if (window._kumasKartCizimBekleyen > 0) {
+            if (typeof erpToast === 'function') erpToast('Kart ekranı hazırlanamadı — kartta “+ Varyant ekle” ile açın.', 'error', 6000);
+            return false;
+        }
+        if (onDeger) window._kumasVaryantEkleOnDeger = { ana, renk: onDeger.renk || '', renk_kodu: onDeger.renk_kodu || '', ts: Date.now() };
+        /* kart listede yoksa (arama süzgeci) eklenir: form düzenleme yolundan (editRecord) kartın bütün alanlarıyla dolu açılsın */
+        let liste = (typeof currentData !== 'undefined' && Array.isArray(currentData)) ? currentData : [];
+        if (!liste.some(x => x && x.id === rec.id)) { liste = liste.concat([rec]); currentData = liste; }
+        await kumasKartListeyeVaryantEkle(liste.findIndex(x => x && x.id === rec.id), rec);
+        /* kilit alınamadıysa form açılmaz, bayrak konmaz → ön değer de kalmasın */
+        if (!window._kumasVaryantEklePending) { window._kumasVaryantEkleOnDeger = null; return false; }
+        return true;
+    }
+    window.kumasKartKodaVaryantEkle = kumasKartKodaVaryantEkle;
 
     /** Kumaş kart listesi satırının alanları (ekran yok; ana program + mobil). */
     function kumasKartListeSatirModeli(grup) {
@@ -2597,7 +2608,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         if (!yerelVar && typeof sb !== 'undefined' && sb) {
             try {
                 /* Sayfalı: 1000'den çok kartta en büyük kod kaçar, aynı kod iki kez verilirdi */
-                const { data, error } = await sbTumSatirlar(() => sb.from('kumas_kutuphanesi')
+                const { data, error } = await sbTumSatirlar(() => sb.from('v_kumas_kutuphanesi')
                     .select('id,desen_kodu')
                     .not('desen_kodu', 'is', null)
                     .like('desen_kodu', pfx + '%')
@@ -2612,52 +2623,6 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
     }
     window.getNextStockCode = getNextStockCode;
     window.getNextStockCodeSync = getNextStockCodeSync;
-
-    function erpKartNotNullVarsayilan(col) {
-        const c = String(col || '');
-        if (/miktar|gramaj|gsm|_en$|_boy$|cekme|fiyat|sikligi|siklik|cuval_sayisi/i.test(c)) return 0;
-        if (/kalite/i.test(c)) return 'AKTİF';
-        if (/ana_grup/i.test(c)) return 'EV TEKSTİLİ';
-        return '';
-    }
-    window.erpKartNotNullVarsayilan = erpKartNotNullVarsayilan;
-
-    function erpKartKodunuIlerlet(row, table) {
-        if (!row) return false;
-        if (table === 'iplik_stok') {
-            const m = String(row.stok_kodu || '').match(/^IP-(\d+)$/i);
-            if (!m) return false;
-            row.stok_kodu = 'IP-' + String((parseInt(m[1], 10) || 0) + 1).padStart(4, '0');
-            const el = document.getElementById('val-stok-kodu');
-            if (el) el.value = row.stok_kodu;
-            return true;
-        }
-        if (table === 'kumas_kutuphanesi') {
-            const kod = String(row.desen_kodu || row.stok_kodu || '');
-            const sm = kod.match(/^(SM|NU)-?(\d+)$/i);
-            if (sm) {
-                const next = kumasHamStokKoduFormatla((parseInt(sm[2], 10) || 0) + 1, sm[1].toUpperCase());
-                row.desen_kodu = next;
-                row.stok_kodu = next;
-                const el = document.getElementById('val-kodu');
-                if (el) el.value = next;
-                return true;
-            }
-            if (typeof mamulAnaKodSeqParse === 'function' && typeof mamulAnaKodFormatla === 'function') {
-                const seq = mamulAnaKodSeqParse(kod);
-                if (seq > 0) {
-                    const next = mamulAnaKodFormatla(seq + 1);
-                    row.desen_kodu = next;
-                    row.stok_kodu = next;
-                    const el = document.getElementById('val-kodu');
-                    if (el) el.value = next;
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-    window.erpKartKodunuIlerlet = erpKartKodunuIlerlet;
 
     function iplikKartlariListe() {
         const all = dataCache.iplik_stok || [];
@@ -5596,7 +5561,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             try {
                 if (typeof sb === 'undefined' || !sb) return;
                 const yil = typeof getMamulYilTam === 'function' ? getMamulYilTam() : String(new Date().getFullYear());
-                const { data, error } = await sb.from('kumas_kutuphanesi').select('desen_kodu').not('desen_kodu', 'is', null).like('desen_kodu', yil + '%');
+                const { data, error } = await sb.from('v_kumas_kutuphanesi').select('desen_kodu').not('desen_kodu', 'is', null).like('desen_kodu', yil + '%');
                 if (error || !data) return;
                 if (typeof editingId !== 'undefined' && editingId && !opts.force) return;
                 const el = document.getElementById('val-kodu');
@@ -7201,8 +7166,9 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
     }
     window.kumasStokListeAileKodlari = kumasStokListeAileKodlari;
 
-    /** Varyant kodu için kart + meta birleşimi (terbiye/renk varyanta özel) */
-    function kumasStokListeVaryantKartBul(kod) {
+    /** Varyant kodu için kart + meta birleşimi (terbiye/renk varyanta özel).
+        satirRenk: hareket satırında yazan renk (yalnız satırı olan okuyucular geçirir) — tek varyantlı kartın ana koduna bkz. K3. */
+    function kumasStokListeVaryantKartBul(kod, satirRenk) {
         const k = String(kod || '').trim().toUpperCase();
         if (!k) return null;
         const direct = typeof kumasKutuphanesiKartBul === 'function' ? kumasKutuphanesiKartBul(k) : null;
@@ -7228,7 +7194,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             const cells = typeof kumasVaryantAileVerisiOku === 'function' ? kumasVaryantAileVerisiOku(ana) : [];
             const cell = cells[0];
             if (cell && kumasVaryantFormDoluMu(cell)) {
-                return {
+                const tek = {
                     ...baz,
                     desen_kodu: ana,
                     stok_kodu: ana,
@@ -7238,6 +7204,13 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
                     boya_not: cell.boya_not || baz.boya_not,
                     cekme: cell.cekme ?? baz.cekme
                 };
+                /* K3 (kullanıcı 11.12): satırda yazan renk tek varyantın renginden farklıysa satırın rengi; kartın renk kodu / boya notu alınmaz */
+                const kendi = String(satirRenk || '').trim();
+                const kartRenk = kendi ? String(kumasKartRenkOku(tek) || '').trim() : '';
+                if (kartRenk && kendi.toLocaleUpperCase('tr-TR') !== kartRenk.toLocaleUpperCase('tr-TR')) {
+                    return { ...tek, renk: kendi, renk_kodu: '', boya_not: '' };
+                }
+                return tek;
             }
             return baz;
         }
@@ -7351,7 +7324,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         const kod = g?.stok_kodu;
         if (kod) {
             const kart = typeof kumasStokListeVaryantKartBul === 'function'
-                ? kumasStokListeVaryantKartBul(kod)
+                ? kumasStokListeVaryantKartBul(kod, g?.kumas_rengi)
                 : (typeof kumasKutuphanesiKartBul === 'function' ? kumasKutuphanesiKartBul(kod) : null);
             if (kart) {
                 const fromKart = kumasKartRenkOku(kart);
@@ -7372,7 +7345,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         const kod = g?.stok_kodu;
         if (kod) {
             const kart = typeof kumasStokListeVaryantKartBul === 'function'
-                ? kumasStokListeVaryantKartBul(kod)
+                ? kumasStokListeVaryantKartBul(kod, g?.renk || g?.kumas_rengi)
                 : (typeof kumasKutuphanesiKartBul === 'function' ? kumasKutuphanesiKartBul(kod) : null);
             if (kart) {
                 const fromKart = kumasKartRenkKoduOku(kart);
@@ -8993,30 +8966,16 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
                 if (typeof kumasStokYazimUyarla === 'function') kumasStokYazimUyarla(r);
                 return r;
             });
-            /* M5b karşılaştırma: aynı satırlar kapıya deneme (yalnız anahtar 'depo' KARSILASTIR; yazım değişmez) */
-            try { if (typeof yapiDepoDeneBekle === 'function') await yapiDepoDeneBekle('KUMAS', insertPayload); } catch (e) {}
-            const triedCols = new Set();
-            let hareketIds = [];
-            while (true) {
-                /* M5 (anahtar depo YENI): satırlar kapıdan */
-                const ins = (typeof yapiDepoYeniMi === 'function' && yapiDepoYeniMi()) ? await yapiDepoEkle('KUMAS', insertPayload) : await sb.from('kumas_stok').insert(insertPayload).select('id');
-                if (!ins.error) {
-                    hareketIds = (ins.data || []).map(r => r.id).filter(Boolean);
-                    /* Yerel cache — stok kartı / depo listesi aynı bakiyeyi görsün */
-                    if (!Array.isArray(dataCache.kumas_stok)) dataCache.kumas_stok = [];
-                    insertPayload.forEach((row, i) => {
-                        dataCache.kumas_stok.unshift({ ...row, id: hareketIds[i] || undefined });
-                    });
-                    if (typeof erpBakiyeIndexInvalidate === 'function') erpBakiyeIndexInvalidate();
-                    break;
-                }
-                const msg = String(ins.error?.message || '');
-                const m = msg.match(/Could not find the '([^']+)' column/i);
-                const missingCol = m?.[1];
-                if (!missingCol || triedCols.has(missingCol)) throw ins.error;
-                triedCols.add(missingCol);
-                insertPayload = insertPayload.map(row => { const r = { ...row }; delete r[missingCol]; return r; });
-            }
+            /* M5 (kalıcı): satırlar YALNIZ depo kapısından */
+            const ins = await yapiDepoEkle('KUMAS', insertPayload);
+            if (ins.error) throw ins.error;
+            const hareketIds = (ins.data || []).map(r => r.id).filter(Boolean);
+            /* Yerel cache — stok kartı / depo listesi aynı bakiyeyi görsün */
+            if (!Array.isArray(dataCache.kumas_stok)) dataCache.kumas_stok = [];
+            insertPayload.forEach((row, i) => {
+                dataCache.kumas_stok.unshift({ ...row, id: hareketIds[i] || undefined });
+            });
+            if (typeof erpBakiyeIndexInvalidate === 'function') erpBakiyeIndexInvalidate();
             let fisNo = '';
             let cekiArsiv = false;
             if (movementType === 'ÇIKIŞ' && typeof muhasebeFisKumasCikisKaydet === 'function') {
@@ -9514,7 +9473,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
         if (typeof sb !== 'undefined' && sb) {
             try {
                 if (typeof erpToast === 'function') erpToast('Stok kartları Excel için yükleniyor…', 'info', 2500);
-                const { data, error } = await sbTumSatirlar(() => sb.from('kumas_kutuphanesi').select('*').order('id', { ascending: true }));
+                const { data, error } = await sbTumSatirlar(() => sb.from('v_kumas_kutuphanesi').select('*').order('id', { ascending: true }));
                 if (!error && Array.isArray(data) && data.length && typeof dataCache !== 'undefined') {
                     const map = new Map((dataCache.kumas_kutuphanesi || []).map(x => [String(x.id || x.desen_kodu || ''), x]));
                     data.forEach(row => {
@@ -9844,7 +9803,11 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             if (kl) { if (typeof erpToast === 'function') erpToast(kartKilitEngelMesaji(kl, 'renk adı değiştirilemez'), 'error', 9000); return; }
         }
         try {
-            const meta = mamulEkAlanMetaDecode(anaKayit.notlar || '') || {};
+            /* paket kartın GÜNCEL hâline yazılır — başkasının az önceki değişikliği ezilmesin */
+            const { data: taze, error: eTaze } = await sb.from('v_kumas_kutuphanesi').select('id,notlar,updated_at').eq('id', anaKayit.id).maybeSingle();
+            if (eTaze) throw eTaze;
+            if (!taze) throw new Error('Kart bu arada silinmiş.');
+            const meta = mamulEkAlanMetaDecode(taze.notlar || '') || {};
             let varyantlar = Array.isArray(meta.varyantlar) ? meta.varyantlar.map(mamulVaryantAtkiDensify) : [];
             while (varyantlar.length < vNo) varyantlar.push(mamulVaryantBosHucre());
             varyantlar[vNo - 1] = {
@@ -9853,16 +9816,15 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             };
             meta.varyantlar = varyantlar;
             const userNot = typeof kumasNotlarTemizle === 'function'
-                ? kumasNotlarTemizle(anaKayit.notlar || '')
-                : String(anaKayit.notlar || '');
+                ? kumasNotlarTemizle(taze.notlar || '')
+                : String(taze.notlar || '');
             const newNotlar = typeof kumasNotlarOlustur === 'function'
                 ? kumasNotlarOlustur(userNot, meta)
                 : JSON.stringify(meta);
 
-            /* M9b karşılaştırma: renk çipi kapıya deneme (yalnız anahtar 'stok_kart' KARSILASTIR; yazım değişmez) */
-            try { if (typeof yapiKartDeneBekle === 'function') await yapiKartDeneBekle('RENK', [yapiDuzeltIslem('guncelle', 'kumas_kutuphanesi', anaKayit, { notlar: newNotlar })]); } catch (e) {}
-            const updAna = await sb.from('kumas_kutuphanesi').update({ notlar: newNotlar }).eq('id', anaKayit.id);
-            if (updAna.error) throw updAna.error;
+            /* M9 (kalıcı): renk adı YALNIZ kart kapısından */
+            const k = await yapiKartYaz('RENK', [yapiKartIslem('guncelle', taze, { notlar: newNotlar })]);
+            if (!k.ok) throw new Error(k.hata);
             /* Varyant ayrı kart satırı değildir (D-07): renk adı yalnız ana kartın meta'sında */
 
             anaKayit.notlar = newNotlar;
@@ -9972,42 +9934,23 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; backgr
             };
         });
 
-        let insertPayload = rows.map(r => ({ ...r }));
-        /* M5b karşılaştırma: aynı satırlar kapıya deneme (yalnız anahtar 'depo' KARSILASTIR; yazım değişmez) */
-        try { if (typeof yapiDepoDeneBekle === 'function') await yapiDepoDeneBekle('KART', insertPayload); } catch (e) {}
-        const triedCols = new Set();
-        let hareketIds = [];
-        while (true) {
-            /* Yalnız id seç — fazla kolon select hatası insert'i düşürmesin. M5 (anahtar depo YENI): satırlar kapıdan */
-            const ins = (typeof yapiDepoYeniMi === 'function' && yapiDepoYeniMi()) ? await yapiDepoEkle('KART', insertPayload) : await sb.from('kumas_stok').insert(insertPayload).select('id');
-            if (!ins.error) {
-                hareketIds = (ins.data || []).map(r => r.id).filter(Boolean);
-                if (!Array.isArray(dataCache.kumas_stok)) dataCache.kumas_stok = [];
-                insertPayload.forEach((row, i) => {
-                    dataCache.kumas_stok.unshift({
-                        ...row,
-                        id: hareketIds[i] || undefined,
-                        created_at: new Date().toISOString()
-                    });
-                });
-                if (typeof erpBakiyeIndexInvalidate === 'function') erpBakiyeIndexInvalidate();
-                break;
-            }
-            const msg = String(ins.error?.message || '');
-            const m = msg.match(/Could not find the '([^']+)' column/i)
-                || msg.match(/column ["']?([a-z0-9_]+)["']? (?:of relation )?does not exist/i);
-            const missingCol = m?.[1];
-            if (!missingCol || triedCols.has(missingCol)) {
-                console.warn('kumasKartStokGirisYaz hata:', msg, insertPayload[0]);
-                return { ok: false, error: ins.error, yazilan: 0 };
-            }
-            triedCols.add(missingCol);
-            insertPayload = insertPayload.map(row => {
-                const r = { ...row };
-                delete r[missingCol];
-                return r;
-            });
+        const insertPayload = rows.map(r => ({ ...r }));
+        /* M5 (kalıcı): satırlar YALNIZ depo kapısından */
+        const ins = await yapiDepoEkle('KART', insertPayload);
+        if (ins.error) {
+            console.warn('kumasKartStokGirisYaz hata:', ins.error.message, insertPayload[0]);
+            return { ok: false, error: ins.error, yazilan: 0 };
         }
+        const hareketIds = (ins.data || []).map(r => r.id).filter(Boolean);
+        if (!Array.isArray(dataCache.kumas_stok)) dataCache.kumas_stok = [];
+        insertPayload.forEach((row, i) => {
+            dataCache.kumas_stok.unshift({
+                ...row,
+                id: hareketIds[i] || undefined,
+                created_at: new Date().toISOString()
+            });
+        });
+        if (typeof erpBakiyeIndexInvalidate === 'function') erpBakiyeIndexInvalidate();
         if (typeof erpSyncTablesBackground === 'function') erpSyncTablesBackground(['kumas_stok']);
         else if (typeof syncAllData === 'function') {
             syncAllData(false, { silent: true, light: true, tables: ['kumas_stok'] }).catch(() => {});

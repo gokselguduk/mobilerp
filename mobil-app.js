@@ -163,15 +163,14 @@ function erpInitSupabaseClient() {
  * senkronu buradan geçer; sayım dışında hiçbir yazma veritabanına ulaşmaz.
  * Mobil ana programdan kaymış hesaplar içerdiği için yazdığı veri ana programın
  * doğru verisini bozabiliyordu.
- * İzin verilen: STOK_SAYIM ekranındayken iplik_stok / kumas_stok hareketi ve
- * siparis_akis'e yalnız sayım raporu (islem = STOK_SAYIM_RAPOR); giriş/oturum RPC'leri; 17.10.2026 (yapı geçişi M3)
+ * İzin verilen: STOK_SAYIM ekranındayken sayım kapıları (erp_stok_hareket_yaz / erp_iplik_yaz / erp_sayim_yaz — tabloya doğrudan
+ * yazma YOK, 18.12.2026); giriş/oturum RPC'leri; 17.10.2026 (yapı geçişi M3)
  * sayım ekranındayken raporun yeni yazma kapısı erp_sayim_yaz (yetki veritabanında da denetlenir); yapı geçişinin İZLEME
  * bildirimleri (cihaz sürümü erp_yapi_cihaz_bildir, fark defteri erp_yapi_fark_yaz — kullanıcı verisi değil; 17.10.2026 kullanıcı
  * onayı: telefonlar da cihaz listesinde görünsün). Anahtar değiştirme / fark açıklama mobilde KAPALI kalır.
  * 24.09.2026 ikinci istisna: SIPARIS_FOTO_EKLE yetkilisi siparişe açıklamalı fotoğraf
  * ekleyebilir (bkz. mobilFotoYazmasiMi) — sipariş bilgisi yine değiştirilemez.
  */
-const MOBIL_SAYIM_TABLOLARI = ['kumas_stok'];   /* 20.11.2026: iplik sayımı yalnız erp_iplik_yaz, sayım raporu yalnız erp_sayim_yaz (M8 / M3 kalıcı) */
 const MOBIL_OKUMA_RPC = /^(erp_login|erp_session_me|erp_logout|erp_session_[a-z_]*|erp_admin_users_list|erp_islem_izi_oku)$/;
 const MOBIL_SAYIM_RPC = /^erp_sayim_yaz$/;
 const MOBIL_IZLEME_RPC = /^erp_yapi_(cihaz_bildir|fark_yaz)$/;
@@ -224,22 +223,13 @@ const MOBIL_UA_SIPARIS_ALANLARI = ['uretim_yeri', 'updated_by', 'updated_at'];
    mobilden her varyant için ayrı ayrı foto yükleyebilelim bu yüklenen fotolar ana programda
    da görülsün"). Şartların HEPSİ: KART_FOTO_EKLE yetkisi + kartFotografKaydet o an çalışıyor
    (window.__erpKartFotoYazma) + yazılan şey yalnız fotoğraf: kumas-fotograflar kovasına YENİ
-   dosya (upload) ya da kumas_kutuphanesi'nde yalnız fotoğraf/geçmiş alanları — stok kodu,
+   dosya (upload) + kart kapısı (erp_kart_yaz, ekran FOTO; tabloya doğrudan yazılmaz) — stok kodu,
    ölçü, renk gibi kart bilgileri hiçbir zaman mobilden değişemez. */
 const MOBIL_KART_FOTO_KOVASI = 'kumas-fotograflar';
-/* fotograf + fotograf_url birlikte yazılır (08.10.2026, kartFotografKaydet) — ikisi de yalnız fotoğraf adresi */
-const MOBIL_KART_FOTO_ALANLARI = ['fotograf', 'fotograf_url', 'islem_gecmisi', 'updated_by', 'updated_at'];
 function mobilKartFotoYazmaAcikMi() {
     return window.__erpKartFotoYazma === true
         && typeof erpUserCan === 'function' && erpUserCan('KART_FOTO_EKLE');
 }
-function mobilKartFotoYazmasiMi(tablo, yontem, payload) {
-    if (tablo !== 'kumas_kutuphanesi' || yontem !== 'update' || !mobilKartFotoYazmaAcikMi()) return false;
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
-    const alanlar = Object.keys(payload);
-    return alanlar.includes('fotograf_url') && alanlar.every(a => MOBIL_KART_FOTO_ALANLARI.includes(a));
-}
-
 function mobilUrunAgaciYazmasiMi(tablo, yontem, payload) {
     if (typeof appMode === 'undefined' || appMode !== 'URUN_AGACI') return false;
     if (typeof erpIsAdmin !== 'function' || !erpIsAdmin()) return false;
@@ -258,22 +248,6 @@ function mobilUrunAgaciYazmasiMi(tablo, yontem, payload) {
         return alanlar.includes('uretim_yeri') && alanlar.every(a => MOBIL_UA_SIPARIS_ALANLARI.includes(a));
     }
     return false;
-}
-
-/* Stok tablosuna yalnız sayımın kendi fark hareketi (stok-sayim.js sayimHareketPayload): [SAYIM] notu,
-   GİRİŞ/ÇIKIŞ ve o tablonun sayım kaynağı. Sayım ekranındayken başka bir stok yazması geçmez. */
-const MOBIL_SAYIM_KAYNAKLARI = {
-    kumas_stok: ['DEPO_HAREKET_MAMUL_DEPO', 'DEPO_HAREKET_KUMAS']
-};
-function mobilSayimYazmasiMi(tablo, payload) {
-    if (typeof appMode === 'undefined' || appMode !== 'STOK_SAYIM') return false;
-    if (!MOBIL_SAYIM_TABLOLARI.includes(tablo)) return false;
-    const satirlar = Array.isArray(payload) ? payload : [payload];
-    if (!satirlar.length || !satirlar.every(r => r && typeof r === 'object')) return false;
-    if (tablo === 'siparis_akis') return false;   /* 20.11.2026: sayım raporu yalnız erp_sayim_yaz kapısından (M3 kalıcı) */
-    return satirlar.every(r => String(r.notlar || '').startsWith('[SAYIM]')
-        && (r.islem_turu === 'GİRİŞ' || r.islem_turu === 'ÇIKIŞ')
-        && MOBIL_SAYIM_KAYNAKLARI[tablo].includes(r.kaynak_birim));
 }
 
 /* ── TELEFONDA GENİŞ TABLO → KART ──────────────────────────────────────────
@@ -735,10 +709,8 @@ function mobilSaltOkunurKapisiKur(client) {
             const asil = q[yontem] && q[yontem].bind(q);
             if (!asil) continue;
             q[yontem] = (payload, ...rest) => {
-                const izin = ((yontem === 'insert' || yontem === 'upsert') && mobilSayimYazmasiMi(tablo, payload))
-                    || mobilFotoYazmasiMi(tablo, yontem, payload)
-                    || mobilUrunAgaciYazmasiMi(tablo, yontem, payload)
-                    || mobilKartFotoYazmasiMi(tablo, yontem, payload);
+                const izin = mobilFotoYazmasiMi(tablo, yontem, payload)
+                    || mobilUrunAgaciYazmasiMi(tablo, yontem, payload);
                 return izin ? asil(payload, ...rest) : mobilSaltOkunurEngelSonucu(tablo + '.' + yontem);
             };
         }
@@ -752,7 +724,7 @@ function mobilSaltOkunurKapisiKur(client) {
         /* M8c (28.10.2026): anahtar 'iplik' YENI'de iplik sayım hareketleri tek iplik kapısından — yalnız sayım ekranında, yalnız sayım işi */
         || (String(ad || '') === 'erp_iplik_yaz' && typeof appMode !== 'undefined' && appMode === 'STOK_SAYIM'
             && rest[0] && rest[0].p_istek && rest[0].p_istek.ekran === 'STOK_SAYIM')
-        /* M5 (20.11.2026): anahtar 'depo' YENI'de kumaş / mamül sayım düzeltmesi depo ekleme kapısından — yalnız sayım ekranında, yalnız sayım işi */
+        /* M5 (kalıcı): kumaş / mamül sayım düzeltmesi YALNIZ depo ekleme kapısından — yalnız sayım ekranında, yalnız sayım işi */
         || (String(ad || '') === 'erp_stok_hareket_yaz' && typeof appMode !== 'undefined' && appMode === 'STOK_SAYIM'
             && rest[0] && rest[0].p_istek && rest[0].p_istek.ekran === 'STOK_SAYIM')
         /* M7c (30.10.2026): anahtar 'recete' YENI'de ürün ağacı kabı tek kapıdan — bugünkü kural (yalnız yönetici, Ürün Ağacı ekranı), yalnız 'yaz' */
@@ -760,7 +732,7 @@ function mobilSaltOkunurKapisiKur(client) {
             && erpIsAdmin() && rest[0] && rest[0].p_istek && rest[0].p_istek.tur === 'yaz')
         /* M9b (31.10.2026): kart düzenleme kilidi yalnız SORULUR ('bak', yalnız okur); fotoğraf kapısı yalnız fotoğraf eklerken, FOTO ekranı */
         || (String(ad || '') === 'erp_kart_kilit' && rest[0] && rest[0].p_istek && rest[0].p_istek.islem === 'bak')
-        || (String(ad || '') === 'erp_kart_yaz' && window.__erpKartFotoYazma === true && rest[0] && rest[0].p_istek && rest[0].p_istek.ekran === 'FOTO')
+        || (String(ad || '') === 'erp_kart_yaz' && mobilKartFotoYazmaAcikMi() && rest[0] && rest[0].p_istek && rest[0].p_istek.ekran === 'FOTO')
         ? asilRpc(ad, ...rest)
         : mobilSaltOkunurEngelSonucu('rpc ' + ad));
     if (client.storage && client.storage.from) {

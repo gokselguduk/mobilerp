@@ -1085,31 +1085,17 @@ async function mamulTopluKaydet() {
            Aşağıdaki alanlar kumas_stok'ta kolon değil (değerleri notlar içine [SEVK_*] etiketi
            olarak zaten yazılıyor); baştan düşülürse her kayıtta 7 gereksiz hata turu olmaz. */
         const KUMAS_STOK_OLMAYAN_ALANLAR = ['urun_adi', 'marka', 'renk', 'ebat', 'urun_grubu', 'irsaliye_no', 'ana_grup'];
-        let insertPayload = payloads.map(x => {
+        const insertPayload = payloads.map(x => {
             const r = { ...x };
             /* irsaliye → notlarda [IRS:], renk → kumas_rengi (eskiden irsaliye sessizce düşüyordu) */
             if (typeof kumasStokYazimUyarla === 'function') kumasStokYazimUyarla(r);
             KUMAS_STOK_OLMAYAN_ALANLAR.forEach(c => { delete r[c]; });
             return r;
         });
-        /* M5b karşılaştırma: aynı satırlar kapıya deneme (yalnız anahtar 'depo' KARSILASTIR; yazım değişmez) */
-        try { if (typeof yapiDepoDeneBekle === 'function') await yapiDepoDeneBekle('MAMUL_DEPO', insertPayload); } catch (e) {}
-        const triedCols = new Set();
-        let hareketIds = [];
-        while (true) {
-            /* M5 (anahtar depo YENI): satırlar kapıdan — serbest çıkışta bakiye sınırı da veritabanında */
-            const ins = (typeof yapiDepoYeniMi === 'function' && yapiDepoYeniMi()) ? await yapiDepoEkle('MAMUL_DEPO', insertPayload) : await sb.from('kumas_stok').insert(insertPayload).select('id');
-            if (!ins.error) {
-                hareketIds = (ins.data || []).map(r => r.id).filter(Boolean);
-                break;
-            }
-            const msg = String(ins.error?.message || '');
-            const m = msg.match(/Could not find the '([^']+)' column/i);
-            const missingCol = m?.[1];
-            if (!missingCol || triedCols.has(missingCol)) throw ins.error;
-            triedCols.add(missingCol);
-            insertPayload = insertPayload.map(row => { const r = { ...row }; delete r[missingCol]; return r; });
-        }
+        /* M5 (kalıcı): satırlar YALNIZ depo kapısından — serbest çıkışta bakiye sınırı da veritabanında */
+        const ins = await yapiDepoEkle('MAMUL_DEPO', insertPayload);
+        if (ins.error) throw ins.error;
+        const hareketIds = (ins.data || []).map(r => r.id).filter(Boolean);
         if (Array.isArray(dataCache.kumas_stok)) {
             const ts = new Date().toISOString();
             (hareketIds || []).forEach((id, i) => {
