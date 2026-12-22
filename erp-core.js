@@ -586,6 +586,26 @@ async function erpAkisGidVarMi(satir, gid) {
 }
 async function erpAkisEkle(satirHam, etiket) {
     const { satir, gid } = erpAkisGidEkle(satirHam);
+    /* 1c (22.12.2026): kesim / yıkama / kalite kayıtları tek kapıdan (38 yapiKonfYaz, gid = akis_gid); bağlantı yoksa bekleyen kuyruk aynen */
+    if (typeof yapiKonfAkisTuruMu === 'function' && yapiKonfAkisTuruMu(satir.islem)) {
+        const ad = etiket || satir.islem || 'İşlem kaydı';
+        if (gid && await erpAkisGidVarMi(satir, gid).catch(() => false)) return { ok: true };
+        const c = await yapiKonfYaz(String(satir.islem).startsWith('YIKAMA') ? 'KONFEKSIYON_YIKAMA' : 'KONFEKSIYON_KALITE', [{ tur: 'akis_ekle', satir }], { gid: gid || undefined });
+        if (c.ok) {
+            if (typeof konfKaliteKayitTazele === 'function' && (ortakKaliteKayitIslemleri().includes(String(satir.islem || ''))
+                || String(satir.islem || '') === ortakYikamaOnuKapatIslem())) konfKaliteKayitTazele(satir.siparis_id);
+            return { ok: true };
+        }
+        if (gid && c.err === 'ag') {
+            erpBekleyenAkisYaz([...erpBekleyenAkislar().filter(x => x.gid !== gid), { gid, etiket: ad, satir, ts: Date.now() }]);
+            try { erpToast(`${ad}: internet yok — kayıt bu bilgisayarda bekliyor, bağlantı gelince gönderilecek.`, 'warn', 6000); } catch (e) {}
+            return { ok: true, bekliyor: true };
+        }
+        const mesaj = `${ad} yazılamadı: ${c.hata}`;
+        try { if (typeof diagLog === 'function') diagLog(mesaj, 'ERR'); } catch (e) {}
+        try { erpToast(mesaj, 'error', 8000); } catch (e) {}
+        return { ok: false, error: new Error(c.hata) };
+    }
     let son = null;
     for (let d = 0; d < 3; d++) {
         try {
@@ -632,8 +652,13 @@ async function erpBekleyenAkisGonder() {
         for (const k of erpBekleyenAkislar()) {
             try {
                 if (!(await erpAkisGidVarMi(k.satir, k.gid))) {
-                    const { error } = await sb.from('siparis_akis').insert([k.satir]);
-                    if (error) throw error;
+                    if (typeof yapiKonfAkisTuruMu === 'function' && yapiKonfAkisTuruMu(k.satir && k.satir.islem)) {   /* 1c: kapıdan, aynı gid */
+                        const c = await yapiKonfYaz('KONFEKSIYON', [{ tur: 'akis_ekle', satir: k.satir }], { gid: k.gid });
+                        if (!c.ok) { const e = new Error(c.err === 'ag' ? 'Failed to fetch' : c.hata); throw e; }
+                    } else {
+                        const { error } = await sb.from('siparis_akis').insert([k.satir]);
+                        if (error) throw error;
+                    }
                 }
                 erpBekleyenAkisYaz(erpBekleyenAkislar().filter(x => x.gid !== k.gid));
             } catch (e) {
@@ -6466,6 +6491,25 @@ let _erpUpdateExpectExe = false;
 let _erpUpdatePollTimer = null;
 const ERP_UPDATE_POLL_MS = 3 * 60 * 1000;
 
+/* ZORUNLU GÜNCELLEME (21.12.2026, kullanıcı: "güncellemeyi zorunlu tutmak istiyorum … programı kapatıp açtıklarında
+   otomatik kurulsun"): açılışta yeni program sorulmadan indirilir ve kurulur; "Daha sonra" yok. Kaçış yalnız GERÇEK
+   hatada: indirme / kurulum olmadıysa "Şimdilik devam et" çıkar (aynı sürümde 2 kurulum denemesinden sonra kendiliğinden
+   denemez) — yoksa kurulamayan bilgisayar sürekli kapanıp açılırdı. Çalışırken yalnız ekran güncellemesi pencere açar
+   (kayıt zaten kapalıdır, 25); yeni program dosyası bir sonraki açılışta kurulur, açık formu bölmez. */
+const ERP_GUNCELLEME_DENEME_KEY = 'erp_guncelleme_deneme';
+const ERP_GUNCELLEME_DENEME_SINIR = 2;
+function erpGuncellemeDenemeSayisi(surum) {
+    try {
+        const d = JSON.parse(localStorage.getItem(ERP_GUNCELLEME_DENEME_KEY) || 'null');
+        return d && d.surum === String(surum || '') ? (Number(d.n) || 0) : 0;
+    } catch (e) { return 0; }
+}
+function erpGuncellemeDenemeYaz(surum) {
+    try {
+        localStorage.setItem(ERP_GUNCELLEME_DENEME_KEY, JSON.stringify({ surum: String(surum || ''), n: erpGuncellemeDenemeSayisi(surum) + 1 }));
+    } catch (e) {}
+}
+
 /** Tek API: Supabase güncellemesi var mı? (EXE + arayüz birlikte) */
 async function erpDesktopCheckUpdates() {
     if (!window.erpDesktop?.isElectron) return null;
@@ -6531,7 +6575,7 @@ function erpUpdateModalEnsure() {
         </div>
         <div id="erp-update-modal-actions" style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
             <button type="button" id="erp-update-btn-yukle" style="padding:10px 22px;background:var(--accent,#6d71ff);color:#fff;border:none;border-radius:9px;font-size:11px;font-weight:700;cursor:pointer;font-family:'DM Mono',monospace">Güncelleme yükle</button>
-            <button type="button" id="erp-update-btn-later" style="padding:10px 20px;background:transparent;color:var(--text2);border:1px solid var(--border);border-radius:9px;font-size:11px;font-weight:600;cursor:pointer;font-family:'DM Mono',monospace">Daha sonra</button>
+            <button type="button" id="erp-update-btn-later" style="padding:10px 20px;background:transparent;color:var(--text2);border:1px solid var(--border);border-radius:9px;font-size:11px;font-weight:600;cursor:pointer;font-family:'DM Mono',monospace;display:none">Şimdilik devam et</button>
         </div>
         <div id="erp-update-modal-install" style="display:none;margin-top:4px">
             <p id="erp-update-modal-install-hint" style="margin:0 0 12px;font-size:0.82rem;color:var(--text2,#94a3b8);line-height:1.5">Güncelleme uygulanıyor, uygulama kapanıp yeniden açılacak…</p>
@@ -6549,16 +6593,24 @@ function erpUpdateModalEnsure() {
 }
 
 function erpUpdateModalHide() {
+    erpUpdateTakilmaKur(false);
     const el = document.getElementById('erp-update-modal');
     if (el) el.style.display = 'none';
 }
 
-function erpUpdateModalShow(info) {
+/** hata: '' = zorunlu (yalnız "Güncelle"); dolu = güncelleme olmadı → neden + "Şimdilik devam et" */
+function erpUpdateModalShow(info, hata) {
+    erpUpdateTakilmaKur(false);
+    erpUpdateAutoInstallCancel();
     const el = erpUpdateModalEnsure();
     _erpUpdateModalInfo = info;
     const cur = info?.current || '?';
     const neu = info?.version || '?';
-    el.querySelector('#erp-update-modal-desc').textContent = 'Sunucuya yeni sürüm yüklendi. Güncellemeyi şimdi yükleyebilirsiniz.';
+    el.querySelector('#erp-update-modal-desc').textContent = hata
+        ? `Güncelleme yapılamadı: ${hata}`
+        : 'Yeni sürüm yayınlandı. Devam etmek için güncelleyin; açık formda yazılanlar silinir.';
+    el.querySelector('#erp-update-btn-yukle').textContent = hata ? 'Tekrar dene' : 'Güncelle';
+    el.querySelector('#erp-update-btn-later').style.display = hata ? '' : 'none';
     el.querySelector('#erp-update-modal-ver').textContent = `Kurulu: v${cur}  →  Yeni: v${neu}`;
     el.querySelector('#erp-update-modal-progress').style.display = 'none';
     el.querySelector('#erp-update-modal-actions').style.display = 'flex';
@@ -6567,7 +6619,20 @@ function erpUpdateModalShow(info) {
     el.style.display = 'flex';
 }
 
+/* Emniyet: zorunlu pencerede ilerleme durursa (internet koptu, kurulum başlamadı) kişi kilitli kalmasın */
+const ERP_GUNCELLEME_TAKILMA_MS = 90 * 1000;
+let _erpUpdateTakilmaTimer = null;
+function erpUpdateTakilmaKur(kur) {
+    clearTimeout(_erpUpdateTakilmaTimer);
+    _erpUpdateTakilmaTimer = kur ? setTimeout(() => {
+        _erpUpdateApplying = false;
+        _erpUpdateExpectExe = false;
+        erpUpdateModalShow(_erpUpdateModalInfo, 'ilerleme durdu. İnternet bağlantısını kontrol edip tekrar deneyin.');
+    }, ERP_GUNCELLEME_TAKILMA_MS) : null;
+}
+
 function erpUpdateModalSetProgress(text, pct) {
+    erpUpdateTakilmaKur(true);
     const el = document.getElementById('erp-update-modal');
     if (!el) return;
     el.querySelector('#erp-update-modal-actions').style.display = 'none';
@@ -6589,6 +6654,7 @@ function erpUpdateAutoInstallCancel() {
 
 async function erpUpdateRunInstall() {
     erpUpdateAutoInstallCancel();
+    erpGuncellemeDenemeYaz(_erpUpdateModalInfo?.exe?.version || _erpUpdateModalInfo?.version);
     const hint = document.getElementById('erp-update-modal-install-hint');
     if (hint) hint.textContent = 'Güncelleme uygulanıyor, uygulama kapanıp yeni sürümle açılacak…';
     const btn = document.getElementById('erp-update-btn-install');
@@ -6603,6 +6669,7 @@ async function erpUpdateRunInstall() {
 }
 
 function erpUpdateModalShowInstall(version) {
+    erpUpdateTakilmaKur(true);
     const el = erpUpdateModalEnsure();
     const ver = version || '?';
     el.querySelector('#erp-update-modal-desc').textContent = `Güncelleme indirildi (v${ver}). Sıfırdan kurulum yok; uygulama kapanıp yeni sürümle açılacak.`;
@@ -6627,12 +6694,19 @@ function erpUpdateModalShowInstall(version) {
     }, 1000);
 }
 
-async function erpOfferDesktopUpdateOnStart() {
+async function erpOfferDesktopUpdateOnStart(acilis) {
     if (!window.erpDesktop?.isElectron || _erpUpdateModalDismissed || _erpUpdateApplying) return;
     try {
         const info = await erpDesktopCheckUpdates();
         if (!info?.hasUpdate) return;
+        /* çalışırken: yeni program dosyası sonraki açılışı bekler, yalnız ekran güncellemesi pencere açar */
+        if (!acilis && !info.content?.available) return;
+        if (acilis && info.exe?.available && erpGuncellemeDenemeSayisi(info.exe.version) >= ERP_GUNCELLEME_DENEME_SINIR) {
+            erpUpdateModalShow(info, 'kurulum tamamlanmadı. Tekrar deneyin; olmazsa yöneticiye haber verin.');
+            return;
+        }
         erpUpdateModalShow(info);
+        if (acilis) await erpApplyDesktopUpdate();
     } catch (e) {}
 }
 
@@ -6645,13 +6719,16 @@ async function erpApplyDesktopUpdate() {
     if (btn) btn.disabled = true;
     erpUpdateModalSetProgress('Güncelleme indiriliyor…', 2);
     try {
-        await erpDesktopStartDownload(info);
+        const r = await erpDesktopStartDownload(info);
+        /* olay gelmeden başarısız dönerse pencere yüzdede takılı kalmasın */
+        const hata = r?.exe && r.exe.ok === false ? r.exe : (r?.content && r.content.ok === false ? r.content : null);
+        if (hata && _erpUpdateApplying) throw new Error(hata.message || hata.error || hata.reason || 'indirilemedi');
     } catch (e) {
         erpToast(`Güncelleme hatası: ${e?.message || e}`, 'error', 5000);
         _erpUpdateApplying = false;
         _erpUpdateExpectExe = false;
         if (btn) btn.disabled = false;
-        erpUpdateModalShow(info);
+        erpUpdateModalShow(info, e?.message || String(e));
     }
 }
 
@@ -6677,7 +6754,7 @@ function erpDesktopUpdateHandleStatus(p) {
         _erpUpdateApplying = false;
         _erpUpdateExpectExe = false;
         erpToast(`Güncelleme hatası: ${p.message || ''}`, 'error', 5500);
-        if (_erpUpdateModalInfo) erpUpdateModalShow(_erpUpdateModalInfo);
+        if (_erpUpdateModalInfo) erpUpdateModalShow(_erpUpdateModalInfo, p.message || 'indirilemedi');
     }
 }
 
@@ -6694,7 +6771,7 @@ async function erpInitDesktopAutoUpdate() {
             erpDesktopUpdateHandleStatus(p);
         });
     }
-    await erpOfferDesktopUpdateOnStart();
+    await erpOfferDesktopUpdateOnStart(true);
     if (_erpUpdatePollTimer) clearInterval(_erpUpdatePollTimer);
     _erpUpdatePollTimer = setInterval(() => {
         if (document.hidden || _erpUpdateApplying || _erpUpdateModalDismissed) return;
@@ -6879,7 +6956,7 @@ function diagFixShowSQL() {
         <div style="font-size:9px;color:var(--text3);margin-bottom:6px;font-family:'DM Mono',monospace">Supabase Dashboard › SQL Editor'de şu kodu çalıştırın:</div>
         <pre id="diag-sql-box" style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:10px;font-family:'DM Mono',monospace;font-size:9px;color:var(--text2);white-space:pre-wrap;line-height:1.6;margin:0">${DIAG_FIX_SQL}</pre>
         <button onclick="diagFixCopySQL()" style="margin-top:8px;padding:6px 14px;border:1px solid var(--border);border-radius:6px;background:var(--surface2);font-size:9px;font-weight:700;color:var(--text2);cursor:pointer;font-family:'DM Mono',monospace">📋 SQL'i Kopyala</button>
-        <a href="https://supabase.com/dashboard/project/xzpmxdeteovwuqhjtasq/sql/new" target="_blank" style="display:inline-block;margin-left:8px;padding:6px 14px;border:1px solid rgba(99,102,241,0.4);border-radius:6px;background:rgba(99,102,241,0.08);font-size:9px;font-weight:700;color:var(--accent);cursor:pointer;text-decoration:none;font-family:'DM Mono',monospace">↗ SQL Editor Aç</a>
+        <a href="https://supabase.com/dashboard/project/xmrdoxypncgrqxuvpgxu/sql/new" target="_blank" style="display:inline-block;margin-left:8px;padding:6px 14px;border:1px solid rgba(99,102,241,0.4);border-radius:6px;background:rgba(99,102,241,0.08);font-size:9px;font-weight:700;color:var(--accent);cursor:pointer;text-decoration:none;font-family:'DM Mono',monospace">↗ SQL Editor Aç</a>
     </div>`;
 }
 
@@ -7541,6 +7618,12 @@ async function syncAllData(isManual = false, opts = {}) {
             /* yalnız siparişler gerçekten değiştiyse (20.11.2026: aynı veriyle her ekran geçişinde liste baştan çiziliyordu) */
             erpRefreshCurrentScreen({ force: false });
         }
+        /* Stok Kartları depo hareketleri gelmeden açıldıysa bakiyeler eksikti: hareketler İLK kez dolunca bir kez yeniden çiz
+           (hâlâ boşsa çizilmez — döngü olmaz; 07 loadData) */
+        if (!isManual && !opts.skipScreenRefresh && typeof appMode !== 'undefined' && appMode === 'KART_LISTE'
+            && tables.includes('kumas_stok') && !(onceki.kumas_stok || []).length && (dataCache.kumas_stok || []).length) {
+            erpRefreshCurrentScreen({ force: false });
+        }
     } catch (err) {
         console.error("Veri çekme hatası:", err);
         diagLog("syncAllData: "+(err?.message || String(err)),'ERR');
@@ -7810,7 +7893,9 @@ function erpLiveApplyPayloadYap(table, payload) {
                     /* M7c (anahtar 'recete' YENI): önbellekteki ürün ağacı görünümden gelir (ham metni farklı) — kapıdan yazdığımız metnin yankısı da "aynı" */
                     if (onb !== undefined && payload?.new && tip === 'KD_URUN_AGACI' && typeof _kdUaYazilanHam !== 'undefined'
                         && typeof row.notlar === 'string' && _kdUaYazilanHam.get(String(sid)) === row.notlar) return 'ayni';
-                    delete _kdCache[`${tip}_${sid}`];
+                    /* Konfeksiyon kabı görünümden (SQL 34/2): eski satır değişti → kap boşa düşürülmez, görünümden yeniden okunur */
+                    if (tip === "KD_KONFEKSIYON" && onb !== undefined && typeof sbKdKonfTazele === "function") sbKdKonfTazele([sid]);
+                    else delete _kdCache[`${tip}_${sid}`];
                     if (typeof _uaKdHydrated !== 'undefined') delete _uaKdHydrated[`${tip}_${sid}`];
                 }
             }
@@ -10571,83 +10656,8 @@ function siparisYuklemeOrani(siparis) {
 }
 try { window.siparisYuklemeOrani = siparisYuklemeOrani; } catch (e) {}
 
-/** Açık sipariş için günlükteki (SEVK) yüklemeleri KD_KONFEKSIYON'a geri yaz (özet/durum kalıcı görsün).
- *  Adındaki "Depodan" eski hâlden: depo toplamıyla yükseltme 17.12.2026'da KALDIRILDI. Depo satırı sayaçtan ÖNCE yazılan
- *  yollar (toplu mamül / kumaş çıkışı, depo düzelt, fiş) arada bu onarmaya yakalanıyor, sayaç depoya yükseliyor, sonra
- *  aynı adet bir daha ekleniyordu (SP723 07.12, 4 kalem iki kez). Günlük sayaçtan SONRA yazıldığı için güvenli.
- *  Sayaç ↔ depo farkı elle: veri bekçisi / depo düzelt "Depoya eşitle" (11). */
-async function sevkiyatSiparisYuklemeKdDepodanOnar(siparisId, opts = {}) {
-    const sid = String(siparisId || '').trim();
-    if (!sid || typeof sbKdGet !== 'function' || typeof sbKdSet !== 'function') return false;
-    /* hazirVeri: cagiran islem logunu bu tur icinde zaten yukledi
-       (siparisDurumVerileriniHazirla). Ayni sorguyu ikinci kez atma. */
-    const hazirVeri = !!(opts && opts.hazirVeri);
-    if (!hazirVeri) {
-        try {
-            if (typeof konfLoadIslemLog === 'function') await konfLoadIslemLog(sid);
-        } catch (e) {}
-    }
-    const sip = (dataCache.siparisler || []).find(s => String(s.id) === sid);
-    const kalemler = (typeof siparisListeKalemleriArr === 'function')
-        ? siparisListeKalemleriArr(sip || {})
-        : [];
-    if (!kalemler.length) return false;
-    /* Mutlak "en büyüğe yükselt" yazıcısı: taban veritabanındaki hâl olmalı. Hesap önce son OKUNAN
-       hâlden (iyimser değiştirilmiş önbellek nesnesi değil, ağ yok); yazmaya karar verirse taze okunup
-       yeniden hesaplanır — eski tabanla yazılan hedef, birleştirmede fark olarak eklenmesin (SP554). */
-    let kd = await kdSonOkunanKopya(sid, 'KD_KONFEKSIYON');
-    let sonuc = sevkiyatYuklemeKdOnarHesapla(sid, kalemler, kd);
-    let yazildi = false;
-    if (sonuc.degisti) {
-        kd = kdKopya(await sbKdGet(sid, 'KD_KONFEKSIYON', true));
-        sonuc = sevkiyatYuklemeKdOnarHesapla(sid, kalemler, kd);
-        if (sonuc.degisti) {
-            kd.konf_last_save_ts = new Date().toISOString();
-            kd.konf_last_save_tip = 'SEVK_DEPODAN_ONAR';
-            const res = await sbKdSet(sid, 'KD_KONFEKSIYON', kd, { mutlak: true });   /* D-11: eşzamanlı onarma iki kat yazmasın */
-            if (res && res.error) return false;   /* yazılmayan değer aynaya da konmaz */
-            yazildi = true;
-        }
-    }
-    /* Yerel ayna KD (+ depo/günlük) ile eşitlenir — başka cihaz düşürdüyse eski yüksek değer kalmasın */
-    for (let i = 0; i < kalemler.length; i++) {
-        const r = kd[`kalem_${i}`] || {};
-        if (typeof sevkiyatYuklemeCacheYaz === 'function') {
-            sevkiyatYuklemeCacheYaz(sid, i, Math.max(parseInt(r.sevk_edilen || 0, 10) || 0, parseInt(r.sevk_adet || 0, 10) || 0));
-        }
-    }
-    return yazildi;
-}
-try { window.sevkiyatSiparisYuklemeKdDepodanOnar = sevkiyatSiparisYuklemeKdDepodanOnar; } catch (e) {}
-
-/** Onarma hesabı (kd yerinde güncellenir): kalem sevki = en büyük(KD, günlük). Depo toplamı YOK (17.12 çift sayım). */
-function sevkiyatYuklemeKdOnarHesapla(sid, kalemler, kd) {
-    let degisti = false;
-    let tSevk = 0;
-    for (let i = 0; i < kalemler.length; i++) {
-        const key = `kalem_${i}`;
-        if (!kd[key]) kd[key] = {};
-        const akisN = sevkiyatSiparisKalemYuklemeFromAkis(sid, i);
-        const kdN = Math.max(parseInt(kd[key].sevk_edilen || 0, 10) || 0, parseInt(kd[key].sevk_adet || 0, 10) || 0);
-        const hedef = Math.max(kdN, akisN);
-        if (hedef !== kdN) {
-            kd[key].sevk_edilen = hedef;
-            kd[key].sevk_adet = hedef;
-            degisti = true;
-        } else if (hedef > 0 && (kd[key].sevk_edilen == null || kd[key].sevk_edilen === '')) {
-            kd[key].sevk_edilen = hedef;
-            kd[key].sevk_adet = hedef;
-            degisti = true;
-        }
-        tSevk += Math.max(parseInt(kd[key].sevk_edilen || 0, 10) || 0, parseInt(kd[key].sevk_adet || 0, 10) || 0);
-    }
-    const panelEski = parseInt(kd.panel_sevk_toplam || 0, 10) || 0;
-    if (tSevk > panelEski) {
-        kd.panel_sevk_toplam = tSevk;
-        degisti = true;
-    }
-    return { degisti, tSevk };
-}
+/* Sevk onarması (sevkiyatSiparisYuklemeKdDepodanOnar / sevkiyatYuklemeKdOnarHesapla) 22.12.2026'da SİLİNDİ: konfeksiyon kabının sevk
+   alanları artık depodan (v_konf_kap ← v_kalem_sevk); eski sayaca sevk yazılmaz (SQL 34/2, çift yazım bitti). */
 
 /**
  * Ortak sevk toplamı (mutlak). Sipariş ihtiyaç + konfeksiyon sevk + sipariş detay aynı yere yazar/okur:
@@ -13877,22 +13887,12 @@ async function konfKyInsert(payload, opts = {}) {
             row.notlar = JSON.stringify(not);
         }
     }
-    const { data, error } = await sb.from(KONF_KY_TABLO).insert([row]).select('*').limit(1);
-    if (error) {
-        const msg = String(error.message || error);
-        if (/relation|does not exist|schema cache|PGRST/i.test(msg)) {
-            throw new Error('konf_kesim_yikama tablosu yok. Supabase SQL Editor’de supabase/migrations/konf_kesim_yikama.sql dosyasını çalıştırın.');
-        }
-        throw error;
-    }
-    return data?.[0] || null;
+    /* 1c (22.12.2026): tek yazma kapısı erp_konf_yaz (38 yapiKonfTekYaz) — satır aynı, denetim + iz kapıda */
+    return await yapiKonfTekYaz('KONFEKSIYON_KESIM', { tur: 'ky_ekle', satir: row });
 }
 
 async function konfKyUpdate(id, patch) {
-    const p = { ...patch, updated_at: new Date().toISOString() };
-    const { data, error } = await sb.from(KONF_KY_TABLO).update(p).eq('id', id).select('*').limit(1);
-    if (error) throw error;
-    return data?.[0] || null;
+    return await yapiKonfTekYaz('KONFEKSIYON', { tur: 'ky_guncelle', id, yama: patch || {} });   /* 1c: kapıdan */
 }
 
 /* SAYAÇ YAZMA — yarış güvenli. Yıkama sevk/gelen adedi "okunan + fark" olarak yazılıyordu;
@@ -13929,21 +13929,18 @@ async function konfKySayacYaz(id, hesapla, onbellekSatir) {
         }
         const yama = hesapla(cur);
         if (!yama) return { satir: null, onceki: cur };
-        let q = sb.from(KONF_KY_TABLO).update({ ...yama, updated_at: new Date().toISOString() }).eq('id', id);
-        KONF_KY_SAYACLAR.forEach((alan) => {
-            if (alan in yama) q = q.eq(alan, parseInt(cur[alan], 10) || 0);
-        });
-        let sonuc;
-        try { sonuc = await q.select('*'); } catch (e) { sonuc = { error: e }; }
-        if (sonuc.error) {
-            if (erpAgHatasiMi(sonuc.error) && d < 5) { belirsiz = yama; cur = null; await bekle(d); continue; }
-            throw sonuc.error;
+        /* 1c: kapı (erp_konf_yaz) yazar; gördüğü hâl = okunan sayaçlar. Bağlantı kopunca aynı istek (aynı gid) tekrarlanır — iki kez artmaz */
+        const gordugu = {};
+        KONF_KY_SAYACLAR.forEach((alan) => { if (alan in yama) gordugu[alan] = parseInt(cur[alan], 10) || 0; });
+        try {
+            const yeni = await yapiKonfTekYaz('KONFEKSIYON', { tur: 'ky_guncelle', id, yama, gordugu });
+            onbellegeYaz(yeni);
+            return { satir: yeni, onceki: cur };
+        } catch (e) {
+            if (e.err === 'cakisma') { cur = e.satir || null; continue; }   /* başka cihaz arada yazdı — güncel satırla yeniden hesapla */
+            if (e.ag && d < 5) { belirsiz = yama; cur = null; await bekle(d); continue; }
+            throw e;
         }
-        if (sonuc.data && sonuc.data.length) {
-            onbellegeYaz(sonuc.data[0]);
-            return { satir: sonuc.data[0], onceki: cur };
-        }
-        cur = null; /* başka cihaz arada yazdı — taze oku, yeniden hesapla */
     }
     throw new Error('Kayıt başka bir cihazdan sürekli değişiyor ya da bağlantı yok — birkaç saniye sonra tekrar deneyin.');
 }
@@ -13985,29 +13982,8 @@ function konfKesimDuzenleIptal() {
 }
 window.konfKesimDuzenleIptal = konfKesimDuzenleIptal;
 
-/* Kesim kaydı düzeltilince / silinince sipariş sayacındaki (KD_KONFEKSIYON kalem_N.kesilen) değer de tablonun
-   güncel toplamına İNER. Ekran sayaç ile tablonun BÜYÜĞÜNÜ gösterir (ortakKonfKalemBirlestir), sayaç eski adette
-   kalınca düzeltme görünmüyordu (SP746 4. kalem: admin 29 → 27 yaptı, ekran 29 gösterdi). Yalnız sayaç düşer;
-   sevk / kalite sayaçlarına dokunmaz. Sayaç tablodan küçükse (henüz eşitlenmemiş) yazmaz. */
-async function konfKesimKapEsitle(siparisId, kalemIdx) {
-    const ki = parseInt(kalemIdx, 10);
-    if (!Number.isFinite(ki) || ki < 0) return false;
-    const { data, error } = await sb.from(KONF_KY_TABLO).select('kalem_idx,kesilen_adet,miktar,aktif').eq('siparis_id', siparisId);
-    if (error) throw error;
-    const toplam = (data || []).reduce((a, r) => (r && r.aktif !== false && parseInt(r.kalem_idx, 10) === ki)
-        ? a + (parseInt(r.kesilen_adet || r.miktar || 0, 10) || 0) : a, 0);
-    const kdTaze = await sbKdGet(siparisId, 'KD_KONFEKSIYON', true);
-    if (!_kdHamMap.has(kdTaze)) throw new Error('Sayaç kaydı okunamadı');
-    const kd = kdKopya(kdTaze);
-    const key = `kalem_${ki}`;
-    const eski = parseInt((kd[key] || {}).kesilen || 0, 10) || 0;
-    if (eski <= toplam) return false;
-    kd[key] = Object.assign({}, kd[key], { kesilen: toplam });
-    kd.kesim_toplam = Math.max(0, (parseInt(kd.kesim_toplam || 0, 10) || 0) - (eski - toplam));
-    const sonuc = await sbKdSet(siparisId, 'KD_KONFEKSIYON', kd);
-    if (sonuc && sonuc.error) throw sonuc.error;
-    return true;
-}
+/* Kesim sayacı eşitleyicisi (konfKesimKapEsitle) 22.12.2026'da SİLİNDİ: konfeksiyon kabının kesim sayısı artık bu tablodan
+   (v_konf_kap ← kalem_durum); düzeltme / silme kendiliğinden görünür, eski sayaca yazılmaz (SQL 34/2). */
 
 async function konfKesimKaydiGuncelle(kesimId) {
     const row = konfKesimGecmisBul(kesimId);
@@ -14029,8 +14005,6 @@ async function konfKesimKaydiGuncelle(kesimId) {
             durum: row.rota === 'YIKAMA' ? 'YIKAMA_BEKLIYOR' : 'KALITE_BEKLIYOR'
         });
         if (!guncel) throw new Error('Güncelleme başarısız');
-        try { await konfKesimKapEsitle(row.siparis_id, row.kalem_idx); }
-        catch (e) { console.warn('konfKesimKapEsitle', e); erpToast('Kesim kaydı güncellendi ama sipariş sayacı eşitlenemedi; sipariş penceresini açıp tekrar bakın.', 'warning'); }
         _konfKesimDuzenleId = '';
         await konfLoadKesimGecmis({ force: true });
         erpToast(`Kesim adedi ${yeniAdet.toLocaleString('tr-TR')} olarak güncellendi.`, 'success');
@@ -14055,8 +14029,6 @@ async function konfKesimKaydiSil(kesimId) {
            iptal sayar. Eskiden satır veritabanından tamamen siliniyordu — iz kalmıyordu. */
         const guncel = await konfKyUpdate(kesimId, { aktif: false });
         if (!guncel) throw new Error('Kayıt güncellenemedi');
-        try { await konfKesimKapEsitle(row.siparis_id, row.kalem_idx); }
-        catch (e) { console.warn('konfKesimKapEsitle', e); erpToast('Kesim kaydı silindi ama sipariş sayacı eşitlenemedi; sipariş penceresini açıp tekrar bakın.', 'warning'); }
         const user = String(erpCurrentUser?.display_name || erpCurrentUser?.username || 'Sistem').trim() || 'Sistem';
         await erpAkisEkle({
             siparis_id: row.siparis_id,
@@ -15852,9 +15824,11 @@ async function konfYikamaOnuGeriAc(akisId) {
         if (!(await erpAskConfirm(`${baslik}\n\nKapatan: ${j.user || '—'} · ${j.ts ? new Date(j.ts).toLocaleString('tr-TR') : '—'} · ${j.adet} ad\n\nGeri açılsın mı? Mal yeniden "Yıkamaya hazır" listesine girer. Adınızla kaydedilir.`))) return;
         const eski = { ...j };
         j.iptal = { ts: new Date().toISOString(), user: konfKesimOnuKullanici() };
-        const { data: yazilan, error: e2 } = await sb.from('siparis_akis').update({ notlar: JSON.stringify(j) }).eq('id', row.id).select('id');
-        if (e2) throw e2;
-        if (!(yazilan || []).length) { erpToast('Bu kapatma az önce başka biri tarafından değiştirilmiş — ekranı yenileyin.', 'info', 5000); return; }
+        try { await yapiKonfTekYaz('KONFEKSIYON_YIKAMA', { tur: 'akis_guncelle', id: row.id, yama: { notlar: JSON.stringify(j) } }); }   /* 1c */
+        catch (e2) {
+            if (e2.err !== 'yok') throw e2;
+            erpToast('Bu kapatma az önce başka biri tarafından değiştirilmiş — ekranı yenileyin.', 'info', 5000); return;
+        }
         await erpIslemIzYaz({ tablo: 'yikama_onu', kayit_id: `${row.siparis_id}|${j.kalem_idx}|${j.ky_id || ''}`, islem: 'DEGISTIR', kaynak: 'YIKAMA_ONU',
             etiket: `${baslik} · yıkama önü geri açıldı (${j.adet} ad, kapatan ${eski.user || '—'})`, eski });
         await konfYikamaOnuSiparisTazele(row.siparis_id);
@@ -16427,9 +16401,10 @@ async function konfYikamaFisDuzeltUygulaIc(fisId, opts = {}) {
     const kayit = { ts, user, eski_toplam: eskiToplam, neden, ...(geriAl ? { geri_al: true } : {}), ...(hata ? { yarim: String(hata.message || hata).slice(0, 200) } : {}) };
     const yeni = ortakYikamaFisYeniHali(j, yapilan, { firma: yeniFirma, irsaliye: yeniIrs, ts, user, kayit });
     const yeniJ = yeni.not, sonToplam = yeni.toplam;
-    const fisYaz = await sb.from('siparis_akis').update({
-        kalem_ad: yeniJ.fis_firma || r.kalem_ad, miktar: yeni.iptal ? r.miktar : sonToplam, notlar: JSON.stringify(yeniJ)
-    }).eq('id', fisId).select('id');
+    let fisYaz = {};   /* 1c: kapıdan */
+    try { await yapiKonfTekYaz('KONFEKSIYON_YIKAMA', { tur: 'akis_guncelle', id: fisId, yama: {
+        kalem_ad: yeniJ.fis_firma || r.kalem_ad, miktar: yeni.iptal ? r.miktar : sonToplam, notlar: JSON.stringify(yeniJ) } }); }
+    catch (e) { fisYaz = { error: e }; }
     if (fisYaz.error) {
         console.error('yıkama fişi yazılamadı', fisYaz.error);
         throw new Error(`Sayaçlar düzeltildi ama fiş kaydı yazılamadı (${fisYaz.error.message || fisYaz.error}) — fişte eski adetler görünebilir.`);
@@ -19230,11 +19205,6 @@ async function siparisDurumVerileriniHazirla(siparisId, opts = {}) {
             yazildi = await konfPipelineSiparisDurumSenkron(sid, { sevkMutlak: false, skipLogYenile: true }) || yazildi;
         }
     } catch (e) { console.warn('siparisDurumVerileriniHazirla sync', e); }
-    try {
-        if (typeof sevkiyatSiparisYuklemeKdDepodanOnar === 'function') {
-            yazildi = await sevkiyatSiparisYuklemeKdDepodanOnar(sid, { hazirVeri: true }) || yazildi;
-        }
-    } catch (e) { console.warn('siparisDurumVerileriniHazirla yukleme onar', e); }
 
     /* Islem logu bastan okundu; yalnizca gercekten bir yazma olduysa tazele. */
     if (yazildi) {
@@ -19435,7 +19405,8 @@ async function konfPipelineSiparisDurumSenkron(siparisId, opts = {}) {
        kaydındaki tabloda olmayan eski kesimleri tablo değeriyle ezerdi (SP609 4. kalem: 707 → 50). */
     const kdTaze = await sbKdGet(siparisId, 'KD_KONFEKSIYON', true);
     if (!_kdHamMap.has(kdTaze)) { console.warn('konfPipelineSiparisDurumSenkron: sayaç kaydı okunamadı, eşitleme atlandı', siparisId); return; }
-    const kd = kdKopya(kdTaze);
+    /* DERİN kopya (22.12.2026): kdKopya yüzeyseldi — aşağıdaki hesap kalem nesnelerini değiştirip ÖNBELLEKTEKİ kabı da bozuyordu */
+    const kd = kdHamKaydet(JSON.parse(JSON.stringify(kdTaze || {})), _kdHamMap.get(kdTaze));
     /* Yazmadan once ki hali: hesap ayni ciktiysa gereksiz UPDATE atmayalim. */
     const kdOncekiJson = JSON.stringify(kd);
     let kesimTop = 0, dikimTop = 0, kkTop = 0, koliTop = 0, sevkTop = 0, yikSevkKalem = 0;
@@ -19532,11 +19503,14 @@ async function konfPipelineSiparisDurumSenkron(siparisId, opts = {}) {
     /* Sipariş durum ekrani her acilista kosulsuz UPDATE atiyordu (sbKdSet
        icinde select + update, ustune log okumasi). Hesap KD ile birebir ayni
        ise hicbir sey yazma; degistiyse yaz ve degistigini bildir. */
-    if (JSON.stringify(kd) === kdOncekiJson) return false;
-    kd.konf_pipeline_son_senkron = new Date().toISOString();
+    /* Konfeksiyon kabı (SQL 34/2, 22.12.2026): kesim / yıkama / kalite / sevk ve toplamları görünüm kayıttan verir — buradaki hesap
+       onlara dokunmaz (görünümün değeri geri konur); kalan iş yalnız sayaçta duran alanlar (dikilen, kolide, dikim / koli toplamı). */
+    const kdYaz = kdHamKaydet(yapiKonfSayiAyikla(kd, JSON.parse(kdOncekiJson), sbKdKonfAdetliMi(siparisId)), kdOncekiJson);   /* taban = okunan kap */
+    if (kdKanonik(kdYaz) === kdKanonik(JSON.parse(kdOncekiJson))) return false;
+    kdYaz.konf_pipeline_son_senkron = new Date().toISOString();
     /* mutlak (D-11): bu eşitleme açık pencerede her canlı değişiklikte çalışır — iki cihaz aynı anda yazınca sayaç
        iki kat olmasın (08 kdUcYonluBirlestir) */
-    await sbKdSet(siparisId, 'KD_KONFEKSIYON', kd, { mutlak: true });
+    await sbKdSet(siparisId, 'KD_KONFEKSIYON', kdYaz, { mutlak: true });
     if (!opts.skipLogYenile) await konfLoadIslemLog(siparisId);
     return true;
 }
@@ -30387,7 +30361,7 @@ async function konfAksesuarGuncelle(akId,alan,deger) {
     konfDraft.aksesuar[`${akId}_${alan}`] = val;
 }
 
-const KONF_GIRIS_ISLEM_SET = new Set(['KESIM', 'DIKIM', 'KALITE', 'KOLI', 'SEVK']);
+const KONF_GIRIS_ISLEM_SET = new Set(['KESIM', 'DIKIM', 'KALITE', 'KALITE_HATALI', 'KOLI', 'SEVK']);
 const KONF_ISLEM_ANA_ALAN = { KESIM: 'kesilen', DIKIM: 'dikilen', KALITE: 'kk_gecen', KOLI: 'kolide', SEVK: 'sevk_edilen' };
 const KONF_DETAY_ETIKET_ALAN = {
     'Kesilen': 'kesilen', 'Fire kesim': 'fire_kesim', 'Dikilen': 'dikilen', 'Fire dikim': 'fire_dikim',
@@ -30440,10 +30414,46 @@ function konfAkisDeltasParse(j, islem, miktar) {
     });
     if (Object.keys(iki).length) out._iki_kalite_detay = iki;
     const iso = konfNormIslemKod(islem);
+    /* 2. kalite / tamir / imha kaydı (tablet, manuel kalite): sayılar notun kendi alanlarında */
+    if (iso === 'KALITE_HATALI') {
+        const iki = parseInt(j?.iki_kalite, 10) || 0;
+        if (iki && ['dokuma', 'leke', 'ebat', 'dikis', 'diger'].includes(j?.sebep)) out._iki_kalite_detay = { [j.sebep]: iki };
+        else if (iki) out.iki_kalite = iki;
+        ['tamir', 'imha'].forEach((alan) => { const v = parseInt(j?.[alan], 10) || 0; if (v) out[alan] = v; });
+        return out;
+    }
     const ana = KONF_ISLEM_ANA_ALAN[iso];
     const m = Math.round(parseFloat(miktar) || 0);
     if (ana && out[ana] == null && m > 0) out[ana] = m;
     return out;
+}
+
+/** Kalite sekmesindeki 2. kalite / tamir / imha: her kalem + sebep için KENDİ kaydı (tablet ve manuel kaliteyle aynı biçim;
+    2. kalite sayısı bu kayıtların toplamıdır — SQL 34, v_kalem_hatali_kaydi). 21.12.2026'ya kadar yalnız 2. kalite girilince
+    sayaç artıyor, kayıt hiç açılmıyordu. */
+function konfHataliKayitSatirlari(kalemler, ts, user) {
+    const n = (v) => parseInt(v || 0, 10) || 0, satirlar = [];
+    const idxler = new Set([...Object.keys(konfDraft.kalem || {}), ...Object.keys(konfDraft.ikiDetay || {})]);
+    idxler.forEach((idxStr) => {
+        const idx = parseInt(idxStr, 10), kalem = kalemler[idx];
+        if (!Number.isFinite(idx) || !kalem) return;
+        const giris = konfDraft.kalem?.[idxStr] || {}, det = konfDraft.ikiDetay?.[idxStr] || {};
+        const ekle = (iki, tamir, imha, sebep) => {
+            if (!iki && !tamir && !imha) return;
+            satirlar.push({
+                siparis_id: konfeksiyonSiparisId, islem: 'KALITE_HATALI', miktar: iki + tamir + imha,
+                kalem_ad: [kalem.ad || kalem.kod || `Kalem ${idx + 1}`, kalem.renk, kalem.ebat || kalem.olcu].filter(Boolean).join(' · '),
+                notlar: JSON.stringify({
+                    ts, user, kalem_idx: idx, kalem_renk: kalem.renk || '', kalem_ebat: kalem.ebat || kalem.olcu || '',
+                    pipeline: 'SIPARIS_DETAY_KALITE', iki_kalite: iki, tamir, imha, ...(sebep ? { sebep } : {}),
+                    note: [iki ? `2. kalite (${sebep}) +${iki}` : '', tamir ? `tamir +${tamir}` : '', imha ? `imha +${imha}` : ''].filter(Boolean).join(' · ')
+                })
+            });
+        };
+        ['dokuma', 'leke', 'ebat', 'dikis', 'diger'].forEach((sebep) => ekle(n(det[sebep]), 0, 0, sebep));
+        ekle(0, n(giris.tamir), n(giris.imha), '');
+    });
+    return satirlar;
 }
 
 function konfAkisDeltasGeriAl(kd, kalemIdx, deltas) {
@@ -30509,7 +30519,7 @@ async function konfGirisKaydiSil(akisId) {
 const _konfGirisSiliniyor = new Set();
 async function konfGirisKaydiSilIc(akisId, row, miktar, ozet) {
     {
-        const { data: var1, error: varErr } = await sb.from('siparis_akis').select('id').eq('id', akisId).limit(1);
+        const { data: var1, error: varErr } = await sb.from('siparis_akis').select('id,islem').eq('id', akisId).limit(1);
         if (varErr) { erpToast('Kayıt okunamadı: ' + varErr.message, 'error'); return; }
         if (!var1 || !var1.length) {
             erpToast('Bu giriş zaten geri alınmış — liste yenileniyor.', 'warning');
@@ -30563,8 +30573,12 @@ async function konfGirisKaydiSilIc(akisId, row, miktar, ozet) {
         kd.konf_last_save_tip = 'GERI_AL';
         await sbKdSet(konfeksiyonSiparisId, 'KD_KONFEKSIYON', kd);
 
-        const { error: delErr } = await sb.from('siparis_akis').delete().eq('id', akisId);
-        if (delErr) throw delErr;
+        /* 1c: konfeksiyon kaydı kapıdan silinir (tam kopya kapının defterinde); başka tür eski yoldan */
+        if (yapiKonfAkisTuruMu(row && (row.islem || row.tip))) await yapiKonfTekYaz('KONFEKSIYON', { tur: 'akis_sil', id: akisId });
+        else {
+            const { error: delErr } = await sb.from('siparis_akis').delete().eq('id', akisId);
+            if (delErr) throw delErr;
+        }
 
         try {
             await erpAkisEkle({
@@ -30763,21 +30777,13 @@ async function konfKaydet(tip) {
                 const idx = parseInt(idxStr, 10);
                 const satir = konfDraft.kalem[idxStr] || {};
                 const artir = parseInt(satir[anaAlan] || 0, 10) || 0;
-                if (artir <= 0) return;
+                if (artir <= 0) return;   /* 2. kalite / tamir / imha aşağıda kendi kaydıyla (ana adet olmasa da) */
                 const detaylar = [];
                 (hedefAlanlar || []).forEach(alan => {
                     const dv = parseInt(satir[alan] || 0, 10) || 0;
-                    if (!dv) return;
+                    if (!dv || (tip === 'kk' && alan !== 'kk_gecen')) return;
                     detaylar.push(`${detayAlanEtiket[alan] || alan}: +${dv}`);
                 });
-                if (tip === 'kk') {
-                    const kkDet = konfDraft.ikiDetay?.[idxStr] || {};
-                    ['dokuma','leke','ebat','dikis','diger'].forEach(sebep => {
-                        const dv = parseInt(kkDet[sebep] || 0, 10) || 0;
-                        if (!dv) return;
-                        detaylar.push(`2.kalite ${sebep}: +${dv}`);
-                    });
-                }
                 const kalemRenk = kalemler[idx]?.renk || '';
                 const kalemEbat = kalemler[idx]?.ebat || kalemler[idx]?.olcu || '';
                 const kalemBaseAd = kalemler[idx]?.ad || kalemler[idx]?.kod || `Kalem ${idx + 1}`;
@@ -30786,17 +30792,8 @@ async function konfKaydet(tip) {
                 const deltas = {};
                 (hedefAlanlar || []).forEach((alan) => {
                     const dv = parseInt(satir[alan] || 0, 10) || 0;
-                    if (dv) deltas[alan] = dv;
+                    if (dv && (tip !== 'kk' || alan === 'kk_gecen')) deltas[alan] = dv;
                 });
-                if (tip === 'kk') {
-                    const kkDet = konfDraft.ikiDetay?.[idxStr] || {};
-                    const iki = {};
-                    ['dokuma', 'leke', 'ebat', 'dikis', 'diger'].forEach((sebep) => {
-                        const dv = parseInt(kkDet[sebep] || 0, 10) || 0;
-                        if (dv) iki[sebep] = dv;
-                    });
-                    if (Object.keys(iki).length) deltas._iki_kalite_detay = iki;
-                }
                 const notPayload = {
                     ts: nowIso,
                     user: userLabel,
@@ -30821,6 +30818,7 @@ async function konfKaydet(tip) {
                     notlar: JSON.stringify(notPayload)
                 });
             });
+            if (tip === 'kk') akisRows.push(...konfHataliKayitSatirlari(kalemler, nowIso, userLabel));
             /* G-05 (02.10.2026): güvenli yazıcıdan — ağ koparsa yeniden dener, olmazsa bu bilgisayarda
                bekletip bağlantı gelince gönderir, gerçek hatada kullanıcıya söyler (eskiden sessizce kayboluyordu) */
             for (const satir of akisRows) {
@@ -30836,7 +30834,7 @@ async function konfKaydet(tip) {
     if (tip === 'kk' && typeof konfYikamadanDus === 'function') {
         let toplamDusen = 0;
         try {
-            for (const idxStr of Object.keys(konfDraft.kalem || {})) {
+            for (const idxStr of new Set([...Object.keys(konfDraft.kalem || {}), ...Object.keys(konfDraft.ikiDetay || {})])) {
                 const i = parseInt(idxStr, 10);
                 const satirK = konfDraft.kalem[idxStr] || {};
                 const kkDetK = (konfDraft.ikiDetay || {})[idxStr] || {};
@@ -32658,9 +32656,8 @@ function loadData(opts) {
     if (appMode === 'KART_LISTE' && (archiveTab === 'KUMAS' || archiveTab === 'TUMU')
         && typeof erpSyncTablesBackground === 'function'
         && (!Array.isArray(dataCache.kumas_stok) || !dataCache.kumas_stok.length)) {
-        erpSyncTablesBackground(['kumas_stok']).then(() => {
-            if (typeof loadData === 'function') loadData();
-        }).catch(() => {});
+        /* Zamanlayıcıdır, söz (promise) dönmez — .then çizimi durduruyordu (21.12.2026). Veri gelince 03 syncAllData yeniden çizer. */
+        erpSyncTablesBackground(['kumas_stok']);
     }
 
     // --- ARŞİV SEKMELERİ ---
@@ -37101,11 +37098,6 @@ async function siparisDetailModalBaslatDurumTab(siparis, quietRefresh = false) {
                 }
             } catch (e) {}
             await konfPipelineSiparisDurumSenkron(siparis.id, { sevkMutlak: false });
-            try {
-                if (typeof sevkiyatSiparisYuklemeKdDepodanOnar === 'function') {
-                    await sevkiyatSiparisYuklemeKdDepodanOnar(siparis.id);
-                }
-            } catch (e) { console.warn('yukleme depodan onar', e); }
             await konfLoadIslemLog(siparis.id);
         }
         /* Tek kural (konfKalemUretimSayilari) kesim/yıkama tablosu ve pipeline önbelleğini okur. */
@@ -39290,6 +39282,16 @@ async function sbKdGetMany(siparisIds, tip, opts = {}) {
         if (degisti) planlamaIhtiyacSatirCacheInvalidate();
         return out;
     }
+    /* Konfeksiyon kabı (SQL 34/2, 22.12.2026): YALNIZ görünümden (38 yapiKonfYeniKaplar — sayılar kayıtlardan); okunamazsa önbelleğe
+       yazılmaz, eldeki döner (siparis_akis'ten sayı okunmaz) */
+    if (tip === 'KD_KONFEKSIYON') {
+        const yeni = await yapiKonfYeniKaplar(need);
+        if (!yeni) { console.warn('sbKdGetMany konfeksiyon görünümü okunamadı'); return out; }
+        let degisti = false;
+        need.forEach((id) => { const v = sbKdUaYeniKap(yeni.get(String(id))); if (sbKdCacheYaz(id, tip, v)) degisti = true; out[id] = v; });
+        if (degisti) planlamaIhtiyacSatirCacheInvalidate();
+        return out;
+    }
     let anyChange = false;
     const CHUNK = 40;
     const parcalar = [];
@@ -39354,6 +39356,17 @@ async function sbKdGetTipler(siparisId, tips, opts = {}) {
         need = need.filter(t => t !== 'KD_URUN_AGACI');
         if (!need.length) return out;
     }
+    /* Konfeksiyon kabı YALNIZ görünümden (38); okunamazsa önbelleğe yazılmaz, eldeki döner */
+    if (need.includes('KD_KONFEKSIYON')) {
+        const yeni = await yapiKonfYeniKaplar([sid]);
+        if (yeni) {
+            const v = sbKdUaYeniKap(yeni.get(String(sid)));
+            if (sbKdCacheYaz(sid, 'KD_KONFEKSIYON', v)) planlamaIhtiyacSatirCacheInvalidate();
+            out.KD_KONFEKSIYON = v;
+        } else console.warn('sbKdGetTipler konfeksiyon görünümü okunamadı');
+        need = need.filter(t => t !== 'KD_KONFEKSIYON');
+        if (!need.length) return out;
+    }
     try {
         const { data, error } = await erpWithTimeout(
             sb.from('siparis_akis')
@@ -39383,11 +39396,20 @@ async function sbKdGetTipler(siparisId, tips, opts = {}) {
 async function sbKdGet(siparisId, tip, forceReload = false) {
     const key = `${tip}_${siparisId}`;
     if (!forceReload && _kdCache[key] !== undefined) return _kdCache[key];
+    const oncekiKap = _kdCache[key];
     if (forceReload) delete _kdCache[key];
     /* M7 (kalıcı): ürün ağacı kabı YALNIZ görünümden (38); okunamazsa önbelleğe yazılmaz, boş döner (eski okumanın hata davranışı) */
     if (tip === 'KD_URUN_AGACI') {
         const yeni = await yapiReceteYeniKaplar([siparisId]);
         if (!yeni) { console.error('sbKdGet ürün ağacı görünümü okunamadı', siparisId); return {}; }
+        const v = sbKdUaYeniKap(yeni.get(String(siparisId)));
+        if (sbKdCacheYaz(siparisId, tip, v)) planlamaIhtiyacSatirCacheInvalidate();
+        return v;
+    }
+    /* Konfeksiyon kabı YALNIZ görünümden (38); okunamazsa önbelleğe yazılmaz — eldeki (yoksa boş) döner */
+    if (tip === 'KD_KONFEKSIYON') {
+        const yeni = await yapiKonfYeniKaplar([siparisId]);
+        if (!yeni) { console.error('sbKdGet konfeksiyon görünümü okunamadı', siparisId); if (oncekiKap !== undefined && _kdCache[key] === undefined) _kdCache[key] = oncekiKap; return oncekiKap !== undefined ? oncekiKap : {}; }
         const v = sbKdUaYeniKap(yeni.get(String(siparisId)));
         if (sbKdCacheYaz(siparisId, tip, v)) planlamaIhtiyacSatirCacheInvalidate();
         return v;
@@ -39469,12 +39491,20 @@ async function sbKdSet(siparisId, tip, kd, opts = {}) {
         }
         const sec = sbKdSatirSecDetay(rows || [], tip);
         if (belirsizJson !== null && sec && String(sec.row.notlar || '') === belirsizJson) {
-            return sbKdYazildi(siparisId, tip, key, benim, belirsizJson);   /* önceki deneme yerine ulaşmış */
+            return sbKdSetBitti(siparisId, tip, key, benim, taban, belirsizJson);   /* önceki deneme yerine ulaşmış */
         }
         belirsizJson = null;
         const guncel = sec ? sec.parsed : {};
         const birlesik = taban ? kdUcYonluBirlestir(taban, benim, guncel, undefined, undefined, mutlak) : kdDeepMerge(guncel, benim);
-        const json = JSON.stringify(birlesik || {});
+        let json = JSON.stringify(birlesik || {});
+        /* Konfeksiyon kabı (SQL 34/2, 22.12.2026 — çift yazım bitti): görünümün kayıttan hesapladığı sayı alanları eski satıra
+           YAZILMAZ (eski değerleri yerinde kalır, 38 yapiKonfSayiAyikla); sayı olmayan alan değişmediyse satıra hiç dokunulmaz.
+           Sayıyı kayıt değiştirir (kesim / yıkama satırı, kalite kaydı, depo hareketi); önbellek görünümden yeniden okunur. */
+        if (tip === 'KD_KONFEKSIYON') {
+            const yazilacak = yapiKonfSayiAyikla(birlesik, guncel, sbKdKonfAdetliMi(siparisId));
+            if (kdKanonik(yazilacak) === kdKanonik(guncel)) return sbKdSetBitti(siparisId, tip, key, benim, taban, json);
+            json = JSON.stringify(yazilacak);
+        }
 
         /* M7 (kalıcı, 20.11.2026): ürün ağacı kabı YALNIZ kapıdan (38 yapiReceteYaz; K3 yetki, gördüğü hâl, K1 kapıda, mükerrer satırlar da
            kapıda); arada başka cihaz yazdıysa ('cakisma') taze okunup yeniden birleştirilir. siparis_akis'e doğrudan ürün ağacı yazımı YOK. */
@@ -39491,7 +39521,7 @@ async function sbKdSet(siparisId, tip, kd, opts = {}) {
         if (!(rows || []).length) {
             const { error: insErr } = await sb.from('siparis_akis').insert([{ siparis_id: siparisId, islem: tip, kalem_ad: tip, miktar: 0, notlar: json }]);
             if (insErr) { hataGoster('sbKdSet insert error', insErr); return { error: insErr }; }
-            return sbKdYazildi(siparisId, tip, key, benim, json);
+            return sbKdSetBitti(siparisId, tip, key, benim, taban, json);
         }
         const hedef = sec ? sec.row : rows[0];
         let q = sb.from('siparis_akis').update({ notlar: json, kalem_ad: tip, miktar: 0 }).eq('id', hedef.id);
@@ -39510,7 +39540,7 @@ async function sbKdSet(siparisId, tip, kd, opts = {}) {
             const { error: e2 } = await sb.from('siparis_akis').update({ notlar: json, kalem_ad: tip, miktar: 0 }).in('id', digerleri);
             if (e2) console.warn('sbKdSet mükerrer satır senkronu', tip, siparisId, e2.message || e2);
         }
-        return sbKdYazildi(siparisId, tip, key, benim, json);
+        return sbKdSetBitti(siparisId, tip, key, benim, taban, json);
     }
     const err = new Error('Kayıt başka bir cihazdan sürekli değişiyor — birkaç saniye sonra tekrar deneyin.');
     hataGoster('sbKdSet çakışma', err);
@@ -39535,6 +39565,77 @@ function sbKdYazildi(siparisId, tip, key, benim, json) {
     /* M2 YENI (39): dokuma / konfeksiyon kabı yazıldı → o siparişin üretim sayısı yeniden okunur, o ana kadar yerel hesap */
     if ((tip === 'KD_DOKUMA' || tip === 'KD_KONFEKSIYON') && typeof erpYapiUretimDegisti === 'function') erpYapiUretimDegisti([siparisId], true);
     return { error: null };
+}
+
+/** sbKdSet başarıyla bitti (konfeksiyon kabında: ya da sayı dışında değişen yoktu) — kabın türüne göre önbelleğe işler. */
+function sbKdSetBitti(siparisId, tip, key, benim, taban, json) {
+    return tip === "KD_KONFEKSIYON" ? sbKdKonfYazildi(siparisId, key, benim, taban) : sbKdYazildi(siparisId, tip, key, benim, json);
+}
+
+/** Konfeksiyon kabında kalem i ADET mi (siparişin cins dizisi, sıra no = dizi yeri; sipariş / kalem bilinmiyorsa true). */
+function sbKdKonfAdetliMi(siparisId) {
+    let kalemler = null;
+    try {
+        const s = ((typeof dataCache !== "undefined" && dataCache.siparisler) || []).find((x) => String(x.id) === String(siparisId));
+        if (s) kalemler = typeof s.cins === "string" ? JSON.parse(s.cins) : (s.cins || s.kalemler || null);
+    } catch (e) { kalemler = null; }
+    return (i) => { const k = Array.isArray(kalemler) ? kalemler[i] : null; return k && typeof k === "object" ? ortakKalemBirim(k) === "ADET" : true; };
+}
+
+/* Konfeksiyon kabı yazıldı (ya da sayı dışında değişen yoktu): önbellekteki kap GÖRÜNÜMÜN dünyasında kalır — yazanın nesnesi
+   (görünümden okunan + kendi değişikliği; tabanı bilinmiyorsa önbellekteki kapın üstüne) gösterilir, sonra kap görünümden yeniden
+   okunur (kaydı bu yazmadan sonra gelen yazıcılar için 1,5 sn gecikmeli; kayıt yazılınca 39 ayrıca tazeler). */
+function sbKdKonfYazildi(siparisId, key, benim, taban) {
+    const onb = _kdCache[key];
+    let deger = benim && typeof benim === "object" && !Array.isArray(benim) ? benim : {};
+    const derin = (b, n) => { const o = kdDuzNesne(b) ? { ...b } : {}; Object.keys(n).forEach((k) => { o[k] = kdDuzNesne(o[k]) && kdDuzNesne(n[k]) ? derin(o[k], n[k]) : n[k]; }); return o; };
+    if (!taban) deger = derin(kdDuzNesne(onb) ? JSON.parse(JSON.stringify(onb)) : {}, JSON.parse(JSON.stringify(deger)));
+    if (benim && typeof benim === "object" && !Array.isArray(benim) && deger !== benim) {
+        Object.keys(benim).forEach((k) => { delete benim[k]; });
+        Object.assign(benim, deger);
+        deger = benim;
+    }
+    kdHamKaydet(deger, JSON.stringify(deger));
+    _kdCache[key] = deger;
+    kdCacheStamp(key);
+    planlamaIhtiyacSatirCacheInvalidate();
+    if (typeof erpYapiUretimDegisti === "function") erpYapiUretimDegisti([siparisId], true);
+    sbKdKonfTazele([siparisId], 1500);
+    setTimeout(() => sbKdKonfTazele([siparisId], 0), 5000);   /* yavaş bağlantıda kayıt geç ulaşırsa ikinci okuma */
+    return { error: null };
+}
+
+/* Konfeksiyon kabı görünümden yeniden okunur — art arda gelen istekler tek okumada toplanır; sids boş = önbellekteki bütün
+   konfeksiyon kapları (siparişi bilinmeyen değişiklik). Okuyana kadar eldeki kap gösterilir (boşa düşürülmez). */
+const _sbKdKonfBekleyen = new Set();
+let _sbKdKonfHepsi = false, _sbKdKonfZ = null, _sbKdKonfVakit = 0;
+function sbKdKonfTazele(sids, gecikme) {
+    const liste = (sids || []).filter((x) => x != null && x !== "").map(String);
+    if (liste.length) liste.forEach((x) => _sbKdKonfBekleyen.add(x)); else _sbKdKonfHepsi = true;
+    /* Okuma anı = istenenlerin EN GECİ (yazan işlev sayacı kayıttan önce yazar — kayıt yerine ulaşmadan okunmasın) */
+    const vakit = Date.now() + (Number.isFinite(gecikme) ? gecikme : 400);
+    if (_sbKdKonfZ && vakit <= _sbKdKonfVakit) return;
+    if (_sbKdKonfZ) clearTimeout(_sbKdKonfZ);
+    _sbKdKonfVakit = vakit;
+    _sbKdKonfZ = setTimeout(async () => {
+        _sbKdKonfZ = null;
+        let ids = [..._sbKdKonfBekleyen];
+        if (_sbKdKonfHepsi) {   /* siparişi bilinmeyen değişiklik: yalnız açık siparişlerin kabı (kapalının sayısı değişmez) */
+            const sipMap = new Map(((typeof dataCache !== "undefined" && dataCache.siparisler) || []).map((x) => [String(x.id), x]));
+            Object.keys(_kdCache).filter((k) => k.startsWith("KD_KONFEKSIYON_")).map((k) => k.slice(15)).forEach((id) => {
+                const sp = sipMap.get(id);
+                if (sp && (typeof siparisKapaliMi !== "function" || !siparisKapaliMi(sp))) ids.push(id);
+            });
+            ids = [...new Set(ids)];
+        }
+        _sbKdKonfBekleyen.clear(); _sbKdKonfHepsi = false;
+        ids = ids.filter((id) => _kdCache["KD_KONFEKSIYON_" + id] !== undefined);   /* hiç okunmamış kap okunmaz — ilk ihtiyaçta okunur */
+        if (!ids.length || typeof sb === "undefined" || !sb) return;
+        const once = ids.map((id) => kdKanonik(_kdCache["KD_KONFEKSIYON_" + id] || {}));
+        try { await sbKdGetMany(ids, "KD_KONFEKSIYON", { force: true }); } catch (e) { return; }
+        const degisti = ids.some((id, i) => kdKanonik(_kdCache["KD_KONFEKSIYON_" + id] || {}) !== once[i]);
+        if (degisti && typeof erpLiveScheduleUi === "function") erpLiveScheduleUi("konf-kap");
+    }, Math.max(0, vakit - Date.now()));
 }
 
 /* M7: kapıdan yazıldı — kap görünümden yeniden okunur (kalemi olmayan eski reçete görünmez; arada başka cihazın birleşen değişikliği
@@ -41252,8 +41353,23 @@ function raporKdSatirlariCek(tip) {
         .order('created_at', { ascending: false }));
 }
 
-/** Toplu çekilen KD satırlarını ortak önbelleğe yazar — seçim kuralı sbKdGet ile aynı. */
+/** Konfeksiyon kabının TÜMÜ görünümden (SQL 34/2 — sayılar kayıtlardan; 08 sbKdGet ile aynı kaynak), sayfalı. */
+function raporKonfKapCek() {
+    return raporSayfaliCek(() => sb.from("v_konf_kap").select("siparis_id,kap").order("siparis_id", { ascending: true }));
+}
+
+/** Toplu çekilen KD satırlarını ortak önbelleğe yazar — seçim kuralı sbKdGet ile aynı. Konfeksiyon: görünüm satırları (kap). */
 function raporKdOnbellegeYaz(tip, satirlar) {
+    if (tip === "KD_KONFEKSIYON") {
+        const kapMap = new Map((satirlar || []).map((r) => [String(r.siparis_id), r.kap]));
+        let degisti = false;
+        (dataCache.siparisler || []).forEach((s) => {
+            const sid = String(s.id);
+            if (sbKdCacheYaz(sid, tip, sbKdUaYeniKap(kapMap.get(sid)))) degisti = true;
+        });
+        if (degisti && typeof planlamaIhtiyacSatirCacheInvalidate === "function") planlamaIhtiyacSatirCacheInvalidate();
+        return;
+    }
     const bySid = new Map();
     (satirlar || []).forEach((r) => {
         const k = String(r.siparis_id);
@@ -41311,7 +41427,7 @@ async function raporVeriYukle(force) {
         const [akis, kdDok, kdKonf] = await Promise.all([
             raporAkisOlaySatirlariCek(),
             raporKdSatirlariCek('KD_DOKUMA'),
-            raporKdSatirlariCek('KD_KONFEKSIYON'),
+            raporKonfKapCek(),
             konfLoadKesimGecmis({ skipRotaDuzelt: true, force: !!force }),
             konfLoadGlobalKumasGelis({ skipUa: true, force: !!force }),
             typeof boyaGorunumYukle === 'function' ? boyaGorunumYukle(!!force).catch(() => null) : null      // E5 (S9): "Boyahanede" sütunu; okunamazsa sütun yok
@@ -58991,10 +59107,62 @@ async function yapiRpc(ad, govde, tablolar) {
         if (d.ok && Array.isArray(tablolar) && _yapi.ortam && typeof _yapi.ortam.yayinla === 'function') {
             tablolar.forEach((t) => { try { _yapi.ortam.yayinla(t); } catch (e) {} });
         }
+        /* Kapı yazdı → platform kendi önbelleğini tazeler (ana program: konfeksiyon kabı; govde = gönderilen istek) */
+        if (d.ok && _yapi.ortam && typeof _yapi.ortam.yazildi === "function") { try { _yapi.ortam.yazildi(Array.isArray(tablolar) ? tablolar : [], govde || {}); } catch (e) {} }
         return d;
     } catch (e) {
         return { ok: false, err: 'ag', mesaj: String((e && e.message) || e) };
     }
+}
+
+/* ═══ KONFEKSİYON TEK YAZMA KAPISI (1c, SQL 34/3 erp_konf_yaz, 22.12.2026) ═════════════════════════════════════════════════
+   Kesim / yıkama / kalite kayıtları dört programda YALNIZ bu kapıdan yazılır: program bugünkü satırın aynısını gönderir, kapı denetler
+   (oturum, konfeksiyon yetkisi, sipariş + kalem, sayılar, akış türü, gördüğü hâl) ve hepsini tek işlemde yazar; aynı gid ikinci kez
+   yazılmaz (bağlantı koparsa aynı istek bir kez daha gider). Soru soran kurallar (sipariş aşımı, ikiz uyarısı) platformda kalır.
+   İşlemler: {tur:'ky_ekle', satir} · {tur:'ky_guncelle', id, yama, gordugu} · {tur:'akis_ekle', satir} · {tur:'akis_guncelle', id, yama,
+   gordugu} · {tur:'akis_sil', id}. Akış türleri = SQL erp_konf_kapi_akis_turu (bekçi karşılaştırır); listede olmayan tür eski yoldan. */
+const YAPI_KONF_AKIS_TURLERI = ['KALİTE KONTROL', 'KALITE KONTROL', 'KALİTE', 'KALITE', 'KK_GECEN', 'KALITE_DUZELTME', 'KALITE_HATALI',
+    'YIKAMA_FIS', 'YIKAMA_GELEN', 'YIKAMA_ONU_KAPAT', 'YIKAMA_ONU_EKLE', 'KESIM_SILINDI', 'KONF_LOG'];
+function yapiKonfAkisTuruMu(islem) { return YAPI_KONF_AKIS_TURLERI.includes(String(islem || '')); }
+function yapiKonfGid() { return 'kf-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10); }
+const YAPI_KONF_HATA = {
+    oturum: 'Oturum bulunamadı — çıkış yapıp yeniden girin.', yetki: 'Konfeksiyon kaydı için yetkiniz yok.',
+    kalem_yok: 'Sipariş kalemi bulunamadı (kalem silinmiş ya da sırası değişmiş olabilir).', kalem_kaydi: 'Sipariş kalemi değişmiş — sayfayı yenileyin.',
+    siparis_yok: 'Sipariş bulunamadı.', miktar: 'Adet geçersiz (eksi, kesirli ya da çok büyük).', not: 'Kayıt notu okunamadı.',
+    islem_turu: 'Bu kayıt türü konfeksiyon kapısından yazılmaz.', yok: 'Kayıt bulunamadı (silinmiş olabilir) — liste yenileniyor.',
+    cakisma: 'Kayıt arada başka bir cihazdan değişti.', kurulu_degil: 'Konfeksiyon yazma kapısı kurulu değil (SQL 34/3).',
+    ag: 'Bağlantı yok — kayıt yazılamadı.', bicim: 'Kayıt hazırlanamadı.'
+};
+/** Kapı cevabından kullanıcıya metin. */
+function yapiKonfHataMetni(c) {
+    if (!c) return YAPI_KONF_HATA.bicim;
+    if (c.err === 'yazim') return 'Kayıt yazılamadı: ' + String(c.detay || '');
+    return YAPI_KONF_HATA[c.err] || ('Kayıt yazılamadı (' + String(c.err || '?') + ')');
+}
+/** Kapıyı çağırır. Döner kapının cevabı: {ok, yeni, sonuc:[{tur, tablo, id, satir}]} ya da {ok:false, err, satir? (çakışmada güncel
+    satır), hata (metin)}. opts.gid: aynı işin yeniden denemesi (bekleyen kuyruk). Hiç fırlatmaz. */
+async function yapiKonfYaz(ekran, islemler, opts) {
+    const o = opts || {};
+    if (!Array.isArray(islemler) || !islemler.length) return { ok: false, err: 'bicim', hata: YAPI_KONF_HATA.bicim };
+    const gid = String(o.gid || yapiKonfGid());
+    const tablolar = [...new Set(islemler.map((x) => (/^ky_/.test(String(x && x.tur)) ? 'konf_kesim_yikama' : 'siparis_akis')))];
+    const govde = { p_istek: { gid, ekran: String(ekran || 'KONFEKSIYON').toUpperCase().replace(/[^A-Z_]/g, '_').slice(0, 40),
+        program: String((_yapi.ortam && _yapi.ortam.platform) || ''), islemler } };
+    let c = await yapiRpc('erp_konf_yaz', govde, tablolar);
+    if (!c.ok && c.err === 'ag') {   /* bağlantı koptu: aynı gid ile bir kez daha (yazıldıysa kapı ilk sonucu döner) */
+        await new Promise((r) => setTimeout(r, 900));
+        c = await yapiRpc('erp_konf_yaz', govde, tablolar);
+    }
+    if (!c.ok) c.hata = yapiKonfHataMetni(c);
+    return c;
+}
+/** Tek işlem yazar, yazılan satırı döner; olmazsa Error fırlatır (err / satir / ag alanlarıyla). */
+async function yapiKonfTekYaz(ekran, islem, opts) {
+    const c = await yapiKonfYaz(ekran, [islem], opts);
+    if (c.ok) return (c.sonuc && c.sonuc[0]) ? (c.sonuc[0].satir || { id: c.sonuc[0].id }) : null;
+    const e = new Error(c.hata);
+    e.err = c.err; e.satir = c.satir || null; e.ag = c.err === 'ag';
+    throw e;
 }
 
 /* ═══ M4 ÜRETİM YAZMA (dokuma) · KALICI YENİ YAPI (20.11.2026) ═══════════════════════════════════════════════════════════
@@ -59272,6 +59440,12 @@ var _yapiRecete = { parca: 150, sayac: { okuma: 0, hata: 0 } };
 /** Siparişlerin ürün ağacı kabı görünümden: Map(sid → kap; görünümde yoksa boş nesne) ya da null (okunamadı — çağıran önbelleğe yazmaz).
     Hiç fırlatmaz. */
 async function yapiReceteYeniKaplar(sids) {
+    return yapiKapGorunumOku('v_urun_agaci_kap', sids, _yapiRecete.sayac);
+}
+
+/** Sipariş başına tek kap döndüren görünümü okur (150'lik parçalar): Map(sid → kap; görünümde yoksa boş nesne) ya da null
+    (okunamadı — çağıran önbelleğe yazmaz). Hiç fırlatmaz. Ürün ağacı (v_urun_agaci_kap) ve konfeksiyon (v_konf_kap) aynı biçim. */
+async function yapiKapGorunumOku(gorunum, sids, sayac) {
     const c = yapiSb();
     if (!c || typeof c.from !== 'function') return null;
     const liste = [...new Set((sids || []).map((s) => String(s == null ? '' : s).trim()).filter((s) => /^\d+$/.test(s)))];
@@ -59279,19 +59453,57 @@ async function yapiReceteYeniKaplar(sids) {
     for (let i = 0; i < liste.length; i += _yapiRecete.parca) {
         const parca = liste.slice(i, i + _yapiRecete.parca);
         try {
-            const { data, error } = await c.from('v_urun_agaci_kap').select('siparis_id,kap').in('siparis_id', parca);
-            if (error) { _yapiRecete.sayac.hata++; return null; }
-            _yapiRecete.sayac.okuma++;
+            const { data, error } = await c.from(gorunum).select('siparis_id,kap').in('siparis_id', parca);
+            if (error) { if (sayac) sayac.hata++; return null; }
+            if (sayac) sayac.okuma++;
             parca.forEach((sid) => out.set(sid, {}));
             (data || []).forEach((r) => {
                 const k = r && r.kap;
                 out.set(String(r.siparis_id), k && typeof k === 'object' && !Array.isArray(k) ? k : {});
             });
         } catch (e) {
-            _yapiRecete.sayac.hata++;
+            if (sayac) sayac.hata++;
             return null;
         }
     }
+    return out;
+}
+
+/* ═══ KONFEKSİYON KABI · TEK YAZIM (SQL 34/2, 22.12.2026) ═════════════════════════════════════════════════════════════
+   KD_KONFEKSIYON kabı YALNIZ v_konf_kap'tan okunur: biçim eski kabın aynısı, ama kesim / yıkama / kalite / 2. kalite / tamir / imha
+   (ADET kalem) ve sevk (her kalem) + toplamlar KAYITLARDAN (kalem_durum + v_kalem_sevk + KALITE_HATALI). Öbür alanlar (dikim, koli,
+   fire, notlar …) eski kaptan aynen. Okuyucular: ana program + mobil 08 sbKdGet / sbKdGetMany / sbKdGetTipler, 10 rapor okuyucusu,
+   Konfeksiyon Panel getKd / getKdBatch. Okunamazsa null → çağıran önbelleğe yazmaz (siparis_akis'ten sayı okunmaz).
+   YAZMA: sayı alanları eski kaba YAZILMAZ (yapiKonfSayiAyikla); yalnız sayı olmayan alan değiştiyse satır güncellenir. Sayıyı
+   değiştiren tek şey kayıttır (kesim / yıkama satırı, kalite kaydı, depo hareketi) — kayıttan sonra kap görünümden yeniden okunur. */
+var _yapiKonf = { sayac: { okuma: 0, hata: 0 } };
+const YAPI_KONF_ADET_ALANLARI = ['kesilen', 'yikama_sevk', 'yikama_gelen', 'kk_gecen', 'iki_kalite', 'tamir', 'imha', 'iki_kalite_detay'];
+const YAPI_KONF_HER_KALEM_ALANLARI = ['sevk_edilen', 'sevk_adet'];
+const YAPI_KONF_TOPLAM_ALANLARI = ['kesim_toplam', 'kk_gecen', 'hatali_toplam', 'kalite_toplam', 'panel_yikama_sevk', 'panel_yikama_gelen', 'panel_sevk_toplam'];
+
+async function yapiKonfYeniKaplar(sids) {
+    return yapiKapGorunumOku('v_konf_kap', sids, _yapiKonf.sayac);
+}
+
+/** Yazılacak kap (yeni) içindeki, görünümün kayıttan hesapladığı sayı alanlarını eski satırdaki (eski) değerlerine geri koyar —
+    eski satırda yoksa alan atılır. adetliMi(i): kalem i ADET mi (bilinmiyorsa true). Yeni nesne döner, girdiler değişmez. */
+function yapiKonfSayiAyikla(yeni, eski, adetliMi) {
+    const duz = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+    const e = duz(eski) ? eski : {};
+    const out = duz(yeni) ? JSON.parse(JSON.stringify(yeni)) : {};
+    const geriKoy = (hedef, kaynak, alan) => {
+        if (Object.prototype.hasOwnProperty.call(kaynak, alan)) hedef[alan] = JSON.parse(JSON.stringify(kaynak[alan]));
+        else delete hedef[alan];
+    };
+    YAPI_KONF_TOPLAM_ALANLARI.forEach((a) => geriKoy(out, e, a));
+    Object.keys(out).forEach((k) => {
+        const m = /^kalem_(\d+)$/.exec(k);
+        if (!m || !duz(out[k])) return;
+        const ek = duz(e[k]) ? e[k] : {};
+        const alanlar = YAPI_KONF_HER_KALEM_ALANLARI.concat(typeof adetliMi === 'function' && adetliMi(Number(m[1])) === false ? [] : YAPI_KONF_ADET_ALANLARI);
+        alanlar.forEach((a) => geriKoy(out[k], ek, a));
+        if (!duz(e[k]) && !Object.keys(out[k]).length) delete out[k];
+    });
     return out;
 }
 
@@ -59790,6 +60002,8 @@ function erpYapiKur() {
         token: () => (typeof erpGetToken === 'function' ? erpGetToken() : ''),
         ekran: () => String(typeof appMode === 'string' ? appMode : ''),
         yayinla: (t) => { if (typeof erpAnlikYayinla === 'function') erpAnlikYayinla(t); },
+        /* Konfeksiyon kabı (SQL 34/2): kapı depo / kayıt yazdı → o siparişlerin kabı görünümden yeniden okunur (sayılar kayıttan) */
+        yazildi: (tablolar, govde) => erpYapiKonfKayitYazildi(tablolar, govde),
         /* M8c: kapıdan (rpc) yazılan tablo — canlı yankı kendi yazması sayılır (04 erpKendiYazmasiMi) */
         kendiYazma: (t) => { if (typeof _erpKendiYazmaAt === 'object' && _erpKendiYazmaAt) _erpKendiYazmaAt[t] = Date.now(); },
         ayarDegisti: () => { if (_yapiPanel.acik) yapiGecisCiz(); erpYapiSevkAnahtarDegisti(); erpYapiUretimAnahtarDegisti(); },
@@ -59859,10 +60073,37 @@ async function erpYapiOnOkumaBekle(azami) {
 /** Depo hareketi değişti (04: bu programın yazması → satir null; canlı olay → satır). Siparişi bulunabilirse yalnız o,
     bulunamazsa önbellekteki açık siparişler yeniden okunur. Stoktan sevk satırında sipariş notlardaki "sip=" etiketinde. */
 function erpYapiSevkDepoDegisti(satir) {
+    if (typeof sbKdKonfTazele === 'function') {   /* konfeksiyon kabının sevk alanları depodan (SQL 34/2) */
+        let s0 = satir && satir.siparis_id != null && satir.siparis_id !== '' ? String(satir.siparis_id) : '';
+        if (!s0 && satir && satir.notlar) s0 = (String(satir.notlar).match(/sip=(\d+)/) || [])[1] || '';
+        sbKdKonfTazele(s0 ? [s0] : null);
+    }
     if (typeof yapiYeniTazele !== 'function' || typeof yapiYeniMi !== 'function' || !yapiYeniMi('sevk')) return;
     let sid = satir && satir.siparis_id != null && satir.siparis_id !== '' ? String(satir.siparis_id) : '';
     if (!sid && satir && satir.notlar) sid = (String(satir.notlar).match(/sip=(\d+)/) || [])[1] || '';
     yapiYeniTazele('sevk', sid ? [sid] : null);
+}
+
+/** Kapı (yapiRpc) depo / üretim kaydı yazdı: istekteki siparişler (siparis_id alanları, notlardaki "sip=") bulunur, kabı tazelenir;
+    bulunamazsa önbellekteki açık konfeksiyon kapları. Konfeksiyon kabını etkilemeyen tablolarda hiçbir şey yapmaz. */
+const ERP_KONF_KAP_TABLOLARI = ['kumas_stok', 'siparis_akis', 'konf_kesim_yikama'];
+function erpYapiKonfKayitYazildi(tablolar, govde) {
+    if (typeof sbKdKonfTazele !== 'function' || !(tablolar || []).some((t) => ERP_KONF_KAP_TABLOLARI.includes(t))) return;
+    const sids = new Set();
+    const tara = (v, d) => {
+        if (d > 5 || v == null) return;
+        if (Array.isArray(v)) { v.forEach((x) => tara(x, d + 1)); return; }
+        if (typeof v === 'object') {
+            Object.keys(v).forEach((k) => {
+                if (k === 'siparis_id' && v[k] != null && /^\d+$/.test(String(v[k]))) sids.add(String(v[k]));
+                else tara(v[k], d + 1);
+            });
+            return;
+        }
+        if (typeof v === 'string') { const m = v.match(/sip=(\d+)/); if (m) sids.add(m[1]); }
+    };
+    tara(govde, 0);
+    sbKdKonfTazele(sids.size ? [...sids] : null);
 }
 
 /* ═══ M2 · EKRAN GEÇİŞİ — ana program + mobil (01.11.2026) ═══════════════════════════════════════════════════════════
@@ -59889,6 +60130,7 @@ function erpYapiUretimAnahtarDegisti() {
 /** Üretim kaynağı değişti (YENI'de): sids = sipariş id'leri (boş / null = önbellekteki açık siparişler — yalnız bilinemeyen
     başka program değişikliğinde). yerel: bu programın kendi yazması → yeni sayı okunana kadar ekran kendi hesabını gösterir. */
 function erpYapiUretimDegisti(sids, yerel) {
+    if (typeof sbKdKonfTazele === 'function') sbKdKonfTazele(sids || null);   /* konfeksiyon kabı da kayıttan (SQL 34/2) */
     if (typeof yapiYeniTazele !== 'function' || typeof yapiYeniMi !== 'function' || !yapiYeniMi('uretim')) return;
     const liste = [...new Set((sids || []).filter((x) => x != null && x !== '').map((x) => String(x)))];
     yapiYeniTazele('uretim', liste.length ? liste : null, { yerel: !!yerel && liste.length > 0 });

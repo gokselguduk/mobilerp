@@ -703,9 +703,27 @@ function muhasebeFisFisMiktarYazi(k) {
     return k?.dokuma_depo ? muhasebeFisMiktarParcaYazi(muhasebeFisDokumaDepoMiktar(k)) : muhasebeFisKalemMiktarYazi(k);
 }
 
+/* Kart araması TEK hesap boyunca hatırlanır (21.12.2026 hız: 713 fiş kurulurken aynı kartlar ~5.600 kez bütün kart
+   listesinde baştan aranıyordu, ~5 sn). Hafıza yalnız senkron fn sürerken yaşar, bitince silinir — kalıcı kopya YOK,
+   kart değişirse sonraki çizim yeni hâlini görür. */
+let _muhasebeFisKartHafiza = null;
+function muhasebeFisKartHafizayla(fn) {
+    if (_muhasebeFisKartHafiza) return fn();
+    _muhasebeFisKartHafiza = { kod: new Map(), dizin: new Map() };
+    try { return fn(); } finally { _muhasebeFisKartHafiza = null; }
+}
+function muhasebeFisHatirla(tur, anahtar, ara) {
+    const m = _muhasebeFisKartHafiza && _muhasebeFisKartHafiza[tur];
+    if (!m) return ara(anahtar);
+    if (!m.has(anahtar)) m.set(anahtar, ara(anahtar));
+    return m.get(anahtar);
+}
+
 /* Yalnız KODLA kart (adla tahmin yok). */
 function muhasebeFisKartKoddan(kod) {
-    const k = String(kod || '').trim();
+    return muhasebeFisHatirla('kod', String(kod || '').trim(), muhasebeFisKartKoddanAra);
+}
+function muhasebeFisKartKoddanAra(k) {
     if (!k) return null;
     if (typeof kumasKutuphanesiKartBul === 'function') {
         const a = kumasKutuphanesiKartBul(k);
@@ -726,13 +744,20 @@ function muhasebeFisKartKoddan(kod) {
 /* Ürün adı ya da desen adı bu ada eşit olan kartlar. */
 function muhasebeFisKartAdaylari(ad) {
     const n = String(ad || '').trim().toLocaleLowerCase('tr-TR');
-    if (!n) return [];
+    return (n && muhasebeFisHatirla('dizin', 'ad', muhasebeFisKartAdDizini).get(n)) || [];
+}
+/* ad (ürün ya da desen adı, küçük harf) → kartlar, kart listesinin sırasıyla */
+function muhasebeFisKartAdDizini() {
+    const dizin = new Map();
     const list = typeof dataCache !== 'undefined' ? (dataCache.kumas_kutuphanesi || []) : [];
-    return list.filter(x => {
-        const a = String(x.urun_adi || '').trim().toLocaleLowerCase('tr-TR');
-        const d = String(x.desen_adi || '').trim().toLocaleLowerCase('tr-TR');
-        return (a && a === n) || (d && d === n);
+    list.forEach(x => {
+        new Set([x.urun_adi, x.desen_adi].map(v => String(v || '').trim().toLocaleLowerCase('tr-TR'))).forEach(n => {
+            if (!n) return;
+            if (!dizin.has(n)) dizin.set(n, []);
+            dizin.get(n).push(x);
+        });
     });
+    return dizin;
 }
 
 /* Kod tutmazsa adla: ilk denk gelen kart (kumaş / Dokuma Depo satırları; mamül satırı muhasebeFisKartAdlaTek kullanır). */
@@ -1010,6 +1035,9 @@ function muhasebeFisKalemFromPayload(p, depoGrup) {
 }
 
 function muhasebeFisHareketlerdenOlustur() {
+    return muhasebeFisKartHafizayla(muhasebeFisHareketlerdenKur);
+}
+function muhasebeFisHareketlerdenKur() {
     const stok = typeof dataCache !== 'undefined' ? (dataCache.kumas_stok || []) : [];
     const iplik = typeof dataCache !== 'undefined' ? (dataCache.iplik_stok || []) : [];
     const mamulGruplar = muhasebeFisHareketGruplarOlustur(stok.filter(muhasebeFisMamulCikisHareketiMi), 'MAMUL');
@@ -1839,7 +1867,7 @@ function muhasebeFisListeGovdeYaz(list, ham, renderOpts) {
                 <th class="num">Miktar</th>
                 ${yeni ? '' : '<th>Özet</th>'}
             </tr></thead>
-            <tbody>${visible.map(rowHtml).join('')}</tbody>
+            <tbody>${muhasebeFisKartHafizayla(() => visible.map(rowHtml).join(''))}</tbody>
         </table></div>`
         : (filtered.length
             ? '<div class="mf-empty">Gösterilecek fiş yok — daha fazla yüklemeyi deneyin.</div>'
