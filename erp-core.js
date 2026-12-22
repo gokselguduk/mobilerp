@@ -13806,7 +13806,7 @@ function konfKyIkizMesaj(row, ikizler) {
    (KD_KONFEKSIYON) − tablo farkı "Devir (eski kayıt)" satırı olarak yazılıyordu; sayaçtaki her şişme (eşzamanlı yazımda
    ikiye katlanma, silinen girişin sayaçta kalması) böylece tabloya kalıcı kopyalandı (SP684 k9 58 → 116, SP728 k3 29 → 58).
    Artık devir YAZILMAZ (iki programda da); eski devir satırları okunur ama yıkama kuyruğuna girmez (konfKesimKayitRota)
-   ve kalite dönüşü onlara dokunmaz (konfYikamadanDus / konfYikamayaGeriYukle). Onarım: docs/DEVIR-KALDIRMA-TASLAK.md. */
+   ve kalite dönüşü onlara dokunmaz (konfKaliteKapiYaz / konfYikamayaGeriYukle). Onarım: docs/DEVIR-KALDIRMA-TASLAK.md. */
 const KONF_KY_DEVIR = ortakKesimKaynakDevir();   /* ORTAK sabit (30-ortak-kurallar.js) — yalnız okuma */
 function konfKyDevirMi(r) { return ortakKesimDevirMi(r?.kaynak); }
 
@@ -17403,73 +17403,80 @@ async function konfYikamaOnundenDus(siparisId, kalemIdx, adet, opts = {}) {
 }
 try { window.konfYikamaOnundenDus = konfYikamaOnundenDus; } catch (e) {}
 
+
 /**
- * Kalite girilen adedi "yıkamada olan" maldan düşer.
- *
- * Bir ürüne kalite yapıldıysa o mal yıkamadan dönmüş demektir. Yıkamadan
- * gelen adedi ayrıca saydırmak zahmetli olduğu için dönüşü kalite girişi
- * belirler: konf_kesim_yikama.yikama_gelen_adet bu fonksiyonla artırılır,
- * böylece "Yıkamada olan" listesi (sevk > gelen olan satırlar) kendiliğinden
- * azalır ve yıkamada ne kadar, hangi ürünün kaldığı görünür.
- *
- * En eski sevkten başlayarak tüketir; yıkamada olandan fazlasını düşmez.
- * @returns {Promise<number>} yıkamadan düşülen (dönmüş sayılan) adet
+ * KALİTE + YIKAMADAN DÜŞÜM TEK İŞLEMDE (1c, 22.12.2026; kapı 38 yapiKonfYaz → SQL 34/3 erp_konf_yaz).
+ * Kalite kayıtları (KK_GECEN / KALİTE KONTROL / KALITE_HATALI / KONF_LOG) ile "yıkamadan döndü" sayaçları AYNI kapı çağrısında yazılır:
+ * biri yazılamazsa hiçbiri yazılmaz (eskiden kalite yazılıp düşüm yarım kalabiliyordu). Düşüm kuralı (eski konfYikamadanDus'un yerine, tek kopya):
+ * kalemin yıkamada olan satırları (sevk > gelen, devir hariç) en eski kesimden başlayarak tüketilir, yıkamada olandan fazlası düşülmez.
+ * Satırlar veritabanından TAZE okunur; arada başka cihaz yazdıysa ('cakisma') yeniden okunup plan yeniden kurulur.
+ * Bağlantı yoksa kalite kayıtları bekleyen kuyruğa girer (eskisi gibi), düşüm yapılmaz.
+ * @param akislar  siparis_akis satırları (erpAkisEkle'ye verilecek biçim)
+ * @param dusumler [{ kalemIdx, adet }]
+ * @returns {Promise<{ok:boolean, dusen:number, bekliyor?:boolean, hata?:string}>} — fırlatmaz; ret = hiçbir şey yazılmadı (uyarıyı kendisi gösterir, erpAkisEkle gibi)
  */
-async function konfYikamadanDus(siparisId, kalemIdx, adet, opts = {}) {
-    let kalan = Math.max(0, parseInt(adet, 10) || 0);
-    if (!siparisId || kalan <= 0) return 0;
-    const ki = parseInt(kalemIdx, 10);
-    try {
-        if (!(_konfKesimGecmisCache || []).length && typeof konfLoadKesimGecmis === 'function') {
-            await konfLoadKesimGecmis();
-        }
-    } catch (e) { /* kuyruk okunamadi — dusum yapilamaz, kalite kaydi yine gecerli */ }
-
-    const adaylar = (_konfKesimGecmisCache || [])
-        .filter((k) => {
-            if (String(k.siparis_id) !== String(siparisId)) return false;
-            if (k.aktif === false) return false;
-            if (Number.isFinite(ki) && ki >= 0 && Number(k.kalem_idx) !== ki) return false;
-            if (konfKyDevirMi(k)) return false;   /* devir satırı tüketilmez: tarihi sipariş açılışı olduğu için hep önce alınıyordu (20.10.2026) */
-            const sevk = parseInt(k.yikama_sevk_adet, 10) || 0;
-            const gel = parseInt(k.yikama_gelen_adet, 10) || 0;
-            return sevk > gel;
-        })
-        .sort((a, b) => new Date(a.ts || 0) - new Date(b.ts || 0));
-
-    let dusen = 0;
+async function konfKaliteKapiYaz(siparisId, akislar, dusumler, opts = {}) {
+    const red = (hata) => {
+        const mesaj = (opts.etiket || "Kalite kaydı") + " yazılamadı: " + hata;
+        try { if (typeof diagLog === "function") diagLog(mesaj, "ERR"); } catch (e) {}
+        try { erpToast(mesaj, "error", 8000); } catch (e) {}
+        return { ok: false, dusen: 0, hata };
+    };
+    const satirlar = (akislar || []).filter(Boolean).map((s) => erpAkisGidEkle(s));
     const user = String(opts.user || erpCurrentUser?.display_name || erpCurrentUser?.username || 'Sistem').trim() || 'Sistem';
-    for (const k of adaylar) {
-        if (kalan <= 0) break;
-        let al = 0;
-        try {
-            await konfKySayacYaz(String(k.id), (cur) => {
-                /* Taze değerlerle: yıkamada olandan fazlası düşülmez. */
-                const sevk = parseInt(cur.yikama_sevk_adet, 10) || 0;
-                const gel = parseInt(cur.yikama_gelen_adet, 10) || 0;
-                al = Math.min(sevk - gel, kalan);
-                if (al <= 0) return null;
+    const istek = (dusumler || []).map((d) => ({ ki: parseInt(d.kalemIdx, 10), adet: Math.max(0, parseInt(d.adet, 10) || 0) }))
+        .filter((d) => Number.isFinite(d.ki) && d.adet > 0);
+    for (let deneme = 0; deneme < 5; deneme++) {
+        let adaylar = [];
+        if (istek.length && siparisId) {
+            const { data, error } = await sb.from(KONF_KY_TABLO).select('*').eq('siparis_id', siparisId);
+            if (!error) adaylar = (data || []).filter((k) => k.aktif !== false && !konfKyDevirMi(k)
+                && (parseInt(k.yikama_sevk_adet, 10) || 0) > (parseInt(k.yikama_gelen_adet, 10) || 0))
+                .sort((a, b) => new Date(a.kesim_ts || a.created_at || 0) - new Date(b.kesim_ts || b.created_at || 0));
+        }
+        const kyIslem = [];
+        let dusen = 0;
+        istek.forEach((d) => {
+            let kalan = d.adet;
+            adaylar.filter((k) => Number(k.kalem_idx) === d.ki).forEach((k) => {
+                if (kalan <= 0) return;
+                const sevk = parseInt(k.yikama_sevk_adet, 10) || 0, gel = parseInt(k.yikama_gelen_adet, 10) || 0;
+                const al = Math.min(sevk - gel, kalan);
+                if (al <= 0) return;
                 const yeniGel = gel + al;
-                return {
-                    yikama_gelen_adet: yeniGel,
-                    durum: yeniGel >= sevk ? 'KALITE_BEKLIYOR' : 'YIKAMA_KISMEN',
-                    notlar: JSON.stringify({
-                        son_kalite_donus: { adet: al, user, ts: new Date().toISOString(), kaynak: opts.kaynak || 'KALITE' }
-                    })
-                };
-            }, k);
-            if (al > 0) {
-                dusen += al;
-                kalan -= al;
-            }
-        } catch (e) { console.warn('konfYikamadanDus', k.id, e?.message || e); }
+                kyIslem.push({ tur: 'ky_guncelle', id: k.id, gordugu: { yikama_gelen_adet: gel }, yama: {
+                    yikama_gelen_adet: yeniGel, durum: yeniGel >= sevk ? 'KALITE_BEKLIYOR' : 'YIKAMA_KISMEN',
+                    notlar: JSON.stringify({ son_kalite_donus: { adet: al, user, ts: new Date().toISOString(), kaynak: opts.kaynak || 'KALITE' } }) } });
+                kalan -= al; dusen += al;
+            });
+        });
+        const islemler = satirlar.map((x) => ({ tur: 'akis_ekle', satir: x.satir })).concat(kyIslem);
+        if (!islemler.length) return { ok: true, dusen: 0 };
+        const c = await yapiKonfYaz('KONFEKSIYON_KALITE', islemler);
+        if (c.ok) {
+            (c.sonuc || []).filter((x) => x.tablo === 'konf_kesim_yikama' && x.satir).forEach((x) => {
+                const s = konfKySatirFromDb(x.satir);
+                if (s) _konfKesimGecmisCache = (_konfKesimGecmisCache || []).map((r) => String(r.id) === String(x.id) ? s : r);
+            });
+            if (satirlar.length && typeof konfKaliteKayitTazele === 'function') konfKaliteKayitTazele(siparisId);
+            return { ok: true, dusen };
+        }
+        if (c.err === 'cakisma') continue;   /* başka cihaz arada yazdı — hiçbir şey yazılmadı; taze okuyup yeniden kur */
+        if (c.err === 'ag') {
+            const gid = satirlar.filter((x) => x.gid);
+            erpBekleyenAkisYaz([...erpBekleyenAkislar().filter((x) => !gid.some((g) => g.gid === x.gid)),
+                ...gid.map((x) => ({ gid: x.gid, etiket: x.satir.islem, satir: x.satir, ts: Date.now() }))]);
+            try { erpToast('Kalite kaydı: internet yok — kayıt bu bilgisayarda bekliyor, bağlantı gelince gönderilecek (yıkamadan düşüm yapılmadı).', 'warn', 7000); } catch (e) {}
+            return { ok: true, dusen: 0, bekliyor: true };
+        }
+        return red(c.hata);
     }
-    return dusen;
+    return red('kayıt başka bir cihazdan sürekli değişiyor — birkaç saniye sonra tekrar deneyin.');
 }
-try { window.konfYikamadanDus = konfYikamadanDus; } catch (e) {}
+try { window.konfKaliteKapiYaz = konfKaliteKapiYaz; } catch (e) {}
 
 /**
- * konfYikamadanDus'un TERSİ — kalite girişi geri alınırken kullanılır.
+ * konfKaliteKapiYaz düşümünün TERSİ — kalite girişi geri alınırken kullanılır.
  *
  * Kalite girilince mal "yıkamadan döndü" sayılıp yikama_gelen_adet artıyor.
  * Fazla girilen adet eksi ile düzeltilince o mal yıkamaya geri dönmeli,
@@ -18215,7 +18222,8 @@ async function konfManuelKaliteKaydetTek(siparisId, kalemIdx, kkAd, ekstraNot) {
         row.not_json.kesilen_adet = row.kesilen_adet;
     }
 
-    await erpAkisEkle({
+    const kaliteAkislar = [];
+    kaliteAkislar.push({
         siparis_id: siparisId,
         islem: 'KK_GECEN',
         kalem_ad: row.stok_kodu || row.kumas_cinsi || 'Kumaş',
@@ -18235,7 +18243,7 @@ async function konfManuelKaliteKaydetTek(siparisId, kalemIdx, kkAd, ekstraNot) {
             gecen_adet: ad,
             toplam_gecen: yeniGec
         })
-    }, 'Kalite kaydı');
+    });
     /* 2. kalite / tamir / imha — KD_KONFEKSIYON kalem alanlarına eklenir
        (sipariş detayındaki Kalite sekmesiyle aynı sözleşme: iki_kalite / tamir / imha). */
     if (ikiAd > 0 || tamirAd > 0 || imhaAd > 0) {
@@ -18250,8 +18258,8 @@ async function konfManuelKaliteKaydetTek(siparisId, kalemIdx, kkAd, ekstraNot) {
             await sbKdSet(siparisId, 'KD_KONFEKSIYON', kd);
         } catch (e) { console.warn('kalite hatali alanlari', e); }
 
-        try {
-            await erpAkisEkle({
+        {
+            kaliteAkislar.push({
                 siparis_id: siparisId,
                 islem: 'KALITE_HATALI',
                 kalem_ad: row.stok_kodu || row.kumas_cinsi || 'Kumaş',
@@ -18268,17 +18276,18 @@ async function konfManuelKaliteKaydetTek(siparisId, kalemIdx, kkAd, ekstraNot) {
                     imha: imhaAd,
                     note: `Kalite ayrımı · 2.kalite ${ikiAd} · tamir ${tamirAd} · imha ${imhaAd}${ekstraNot ? ' · ' + ekstraNot : ''}`
                 })
-            }, 'Hatalı ürün kaydı');
-        } catch (e) { console.warn('kalite hatali log', e); }
+            });
+        }
     }
 
-    /* Kalite yapılan mal yıkamadan dönmüştür: "Yıkamada olan"dan düş. */
+    /* Kalite kayıtları + "yıkamadan döndü" TEK kapı çağrısında (1c): biri yazılamazsa hiçbiri yazılmaz. */
     let yikamadanDusen = 0;
     try {
-        yikamadanDusen = await konfYikamadanDus(siparisId, row.kalem_idx ?? kalemIdx, donenToplam, {
+        const kk = await konfKaliteKapiYaz(siparisId, kaliteAkislar, [{ kalemIdx: row.kalem_idx ?? kalemIdx, adet: donenToplam }], {
             user, kaynak: 'MANUEL_KALITE'
         });
-    } catch (e) { console.warn('kalite -> yikamadan dusum', e); }
+        yikamadanDusen = kk.dusen || 0;
+    } catch (e) { console.warn('kalite -> kapi', e); }
 
     return { kalemIdx, kk: ad, iki: ikiAd, tamir: tamirAd, imha: imhaAd, toplam: yeniGec, donen: donenToplam, yikamadanDusen };
 }
@@ -18755,7 +18764,7 @@ try { window.konfKyGelenKaydet = konfKyGelenKaydet; } catch (e) {}
  * Grup aynı ürün/renk/ebatın birden çok kesim kaydını toplar; girilen adet
  * bu kayıtlara en eskiden başlayarak dağıtılır. Yıkamada olandan fazlası
  * kabul edilmez. Yıkamadan gelen mal ayrıca sayılmak zorunda kalmasın diye
- * kalite girişi de aynı düşümü yapar (konfYikamadanDus) — ikisi aynı alana
+ * kalite girişi de aynı düşümü yapar (konfKaliteKapiYaz) — ikisi aynı alana
  * (yikama_gelen_adet) yazar, yani mal iki kez düşmez.
  */
 async function konfYikamaGrupGelenKaydet(grupKey) {
@@ -18911,6 +18920,7 @@ async function konfPipelineKaliteKaydet(akisId) {
     const sevkEd = k.sevk;
     const kalanSevk = Math.max(0, yeniGec - sevkEd);
     const bekKalan = Math.max(0, k.havuz - yeniGec);
+    let yikamadanDusen = 0;
     try {
         await konfPipelineKayitGuncelle(akisId, row.siparis_id, {
             kalite_gecen_adet: yeniGec,
@@ -18920,7 +18930,7 @@ async function konfPipelineKaliteKaydet(akisId) {
             durum: bekKalan > 0 ? 'KALITE_KISMEN' : (kalanSevk > 0 ? 'SEVK_BEKLIYOR' : (sevkEd >= yeniGec ? 'SEVK_TAMAM' : 'KALITE_TAMAM')),
             kalan_adet: kalanSevk
         });
-        await erpAkisEkle({
+        const kk = await konfKaliteKapiYaz(row.siparis_id, [{
             siparis_id: row.siparis_id,
             islem: 'KK_GECEN',
             kalem_ad: row.stok_kodu || 'Kumaş',
@@ -18939,21 +18949,13 @@ async function konfPipelineKaliteKaydet(akisId) {
                 gecen_adet: gecAd,
                 toplam_gecen: yeniGec
             })
-        }, 'Kalite kaydı');
+        }], [{ kalemIdx: row.not_json?.kalem_idx, adet: gecAd }], { user, kaynak: 'PIPELINE_KALITE' });
+        /* Kalite + "yıkamadan döndü" tek kapı çağrısında (1c) — yıkamadan geleni ayrıca saydırmamak için dönüşü kalite girişi belirler */
+        yikamadanDusen = kk.dusen || 0;
     } catch (e) {
         erpToast('Kayıt güncellenemedi: ' + (e?.message || e), 'error');
         return;
     }
-    /* Kalite yapılan mal yıkamadan dönmüştür: "Yıkamada olan"dan düş.
-       Yıkamadan geleni ayrıca saydırmamak için dönüşü kalite girişi belirler. */
-    let yikamadanDusen = 0;
-    try {
-        if (typeof konfYikamadanDus === 'function') {
-            yikamadanDusen = await konfYikamadanDus(row.siparis_id, row.not_json?.kalem_idx, gecAd, {
-                user, kaynak: 'PIPELINE_KALITE'
-            });
-        }
-    } catch (e) { console.warn('kalite -> yikamadan dusum', e); }
     try {
         await konfPipelineSiparisDurumSenkron(row.siparis_id);
         if (typeof konfLoadGlobalKumasGelis === 'function') await konfLoadGlobalKumasGelis();
@@ -30754,6 +30756,23 @@ async function konfKaydet(tip) {
 
     await sbKdSet(konfeksiyonSiparisId, 'KD_KONFEKSIYON', kd);
 
+    /* Kalite sekmesinden girilen mal yıkamadan dönmüştür — kalem başına dönen adet
+       (kk_gecen + 2. kalite + tamir + imha). 1c: kalite kayıtlarıyla aynı kapı çağrısında düşülür. */
+    let kaliteKapiDusen = 0;
+    const konfKaliteDonenler = () => [...new Set([...Object.keys(konfDraft.kalem || {}), ...Object.keys(konfDraft.ikiDetay || {})])]
+        .map((idxStr) => {
+            const satirK = (konfDraft.kalem || {})[idxStr] || {};
+            const kkDetK = (konfDraft.ikiDetay || {})[idxStr] || {};
+            const ikiTop = ['dokuma', 'leke', 'ebat', 'dikis', 'diger']
+                .reduce((t, sb2) => t + (parseInt(kkDetK[sb2] || 0, 10) || 0), 0);
+            const donen = (parseInt(satirK.kk_gecen || 0, 10) || 0)
+                + (parseInt(satirK.tamir || 0, 10) || 0)
+                + (parseInt(satirK.imha || 0, 10) || 0)
+                + ikiTop;
+            return { kalemIdx: parseInt(idxStr, 10), adet: donen };
+        })
+        .filter((d) => d.adet > 0);
+
     // Hareket tablosuna da yaz (raporlarda created_at bazlı net toplama için)
     try {
         const islemMap = { kesim: 'KESIM', dikim: 'DIKIM', kk: 'KALITE', koli: 'KOLI', sevk: 'SEVK' };
@@ -30821,8 +30840,14 @@ async function konfKaydet(tip) {
             if (tip === 'kk') akisRows.push(...konfHataliKayitSatirlari(kalemler, nowIso, userLabel));
             /* G-05 (02.10.2026): güvenli yazıcıdan — ağ koparsa yeniden dener, olmazsa bu bilgisayarda
                bekletip bağlantı gelince gönderir, gerçek hatada kullanıcıya söyler (eskiden sessizce kayboluyordu) */
-            for (const satir of akisRows) {
-                await erpAkisEkle(satir, `${satir.islem || 'Konfeksiyon'} kaydı`);
+            if (tip === 'kk') {
+                /* 1c: kalite kayıtları + "yıkamadan döndü" TEK kapı çağrısında — biri yazılamazsa hiçbiri yazılmaz */
+                const kk = await konfKaliteKapiYaz(konfeksiyonSiparisId, akisRows, konfKaliteDonenler(), { user: userLabel, kaynak: 'SIPARIS_DETAY_KALITE' });
+                kaliteKapiDusen = kk.dusen || 0;
+            } else {
+                for (const satir of akisRows) {
+                    await erpAkisEkle(satir, `${satir.islem || 'Konfeksiyon'} kaydı`);
+                }
             }
         }
     } catch (e) {
@@ -30831,24 +30856,9 @@ async function konfKaydet(tip) {
 
     /* Kalite sekmesinden girilen mal yıkamadan dönmüştür: "Yıkamada olan"dan düş.
        Kalite masasından geçen her şey sayılır (kk_gecen + 2. kalite + tamir + imha). */
-    if (tip === 'kk' && typeof konfYikamadanDus === 'function') {
-        let toplamDusen = 0;
+    if (tip === 'kk') {
+        const toplamDusen = kaliteKapiDusen;   /* kalite kayıtlarıyla aynı kapı çağrısında düşüldü (konfKaliteKapiYaz) */
         try {
-            for (const idxStr of new Set([...Object.keys(konfDraft.kalem || {}), ...Object.keys(konfDraft.ikiDetay || {})])) {
-                const i = parseInt(idxStr, 10);
-                const satirK = konfDraft.kalem[idxStr] || {};
-                const kkDetK = (konfDraft.ikiDetay || {})[idxStr] || {};
-                const ikiTop = ['dokuma', 'leke', 'ebat', 'dikis', 'diger']
-                    .reduce((t, sb2) => t + (parseInt(kkDetK[sb2] || 0, 10) || 0), 0);
-                const donen = (parseInt(satirK.kk_gecen || 0, 10) || 0)
-                    + (parseInt(satirK.tamir || 0, 10) || 0)
-                    + (parseInt(satirK.imha || 0, 10) || 0)
-                    + ikiTop;
-                if (donen <= 0) continue;
-                toplamDusen += await konfYikamadanDus(konfeksiyonSiparisId, i, donen, {
-                    user: userLabel, kaynak: 'SIPARIS_DETAY_KALITE'
-                });
-            }
             if (toplamDusen > 0) {
                 if (typeof konfLoadKesimGecmis === 'function') await konfLoadKesimGecmis({ force: true });
                 erpToast(`Yıkamadan ${toplamDusen.toLocaleString('tr-TR')} ad düşüldü.`, 'info', 4000);
